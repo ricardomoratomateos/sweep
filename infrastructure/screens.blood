@@ -71,13 +71,14 @@ pub fn show_summary(session: sweep.domain.Session) needs { MacSys } {
     MacSys.show_summary(out.view_of())
 }
 
-priv fn result(size: str, headline: str, note: str, warning: str, can_put_back: bool) needs { MacSys } {
+priv fn result(size: str, headline: str, note: str, warning: str, can_put_back: bool, celebrate: bool) needs { MacSys } {
     let out = std.bytes.Bytes.new()
     field(mut out, size)
     field(mut out, headline)
     field(mut out, note)
     field(mut out, warning)
     field(mut out, if can_put_back { "1" } else { "0" })
+    field(mut out, if celebrate { "1" } else { "0" })
     MacSys.show_result(out.view_of())
 }
 
@@ -103,13 +104,14 @@ pub fn show_moved(report: sweep.application.TrashReport) needs { MacSys } {
         if moved { "The space comes back when you empty the Trash." } else { "Your files are where they were." },
         warning,
         moved,
+        moved,
     )
 }
 
 pub fn show_put_back(restored: u64, left: u64) needs { MacSys } {
     let noun = if restored == 1 { "file is" } else { "files are" }
     let warning = if left > 0 { "$left could not be put back. Look in the Trash." } else { "" }
-    result("$restored", "$noun back where they were", "They count as kept, so Sweep will not ask about them again.", warning, left > 0)
+    result("$restored", "$noun back where they were", "They count as kept, so Sweep will not ask about them again.", warning, left > 0, false)
 }
 
 pub fn refuse(message: str) needs { MacSys } {

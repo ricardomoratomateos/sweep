@@ -384,7 +384,19 @@ static void SWTapeStrip(CGFloat x, CGFloat y, CGFloat width, CGFloat degrees) {
     SWTurn(130, 450, -6 * lean);
     for (int i = 0; i < MIN(marked, 14); i++) {
         const CGFloat x = 90 + (i * 37) % 76, y = 396 - (i / 4) * 17 + (i * 13) % 9;
-        SWSheet(NSMakeRect(x, y, 26, 22), SWRGB(SWPaper, 1), 3);
+        NSBezierPath *ball = [NSBezierPath bezierPath];
+        for (int corner = 0; corner < 9; corner++) {
+            const CGFloat turn = corner * M_PI * 2 / 9, reach = 17 - (corner * 7 + i * 3) % 6;
+            const NSPoint at = NSMakePoint(x + 13 + cos(turn) * reach, y + 14 + sin(turn) * reach);
+            corner == 0 ? [ball moveToPoint:at] : [ball lineToPoint:at];
+        }
+        [ball closePath];
+        [SWRGB(i % 3 == 2 ? SWYellow : SWPaper, 1) setFill];
+        [ball fill];
+        [SWRGB(SWInk, 0.25) setStroke];
+        [ball moveToPoint:NSMakePoint(x + 4, y + 10 + i % 7)];
+        [ball lineToPoint:NSMakePoint(x + 17, y + 18 - i % 5)];
+        [ball stroke];
     }
     NSBezierPath *wire = [NSBezierPath bezierPath];
     for (int i = 0; i <= 8; i++) {
@@ -524,30 +536,31 @@ static void SWTapeStrip(CGFloat x, CGFloat y, CGFloat width, CGFloat degrees) {
 
 - (void)drawSummary {
     SWText(@"LAST LOOK", 480, 56, 0.5, SWHeavy(58), SWRGB(SWPaper, 1));
-    const NSRect sheet = NSMakeRect(230, 140, 500, 410);
-    SWSheet(sheet, SWRGB(SWPaper, 1), 18);
-    SWTapeStrip(480, 142, 150, -2);
     const NSUInteger rows = (_fields.count - 2) / 2;
+    const CGFloat shown = MIN(rows, 10) * 30 + (rows > 10 ? 26 : 0);
+    const CGFloat top = 140 + (10 * 30 + 26 - shown) / 3, foot = top + 50 + shown;
+    SWSheet(NSMakeRect(230, top, 500, foot + 54 - top), SWRGB(SWPaper, 1), 18);
+    SWTapeStrip(480, top + 2, 150, -2);
     for (NSUInteger i = 0; i < MIN(rows, 10); i++) {
-        const CGFloat y = 170 + i * 30;
+        const CGFloat y = top + 30 + i * 30;
         SWText(@"✕", 258, y, 0, SWHeavy(17), SWRGB(SWRed, 1));
         SWLine(_fields[2 + i * 2], NSMakeRect(284, y + 2, 320, 22), SWMono(13), SWRGB(SWInk, 1), NSTextAlignmentLeft);
         SWText(_fields[3 + i * 2], 704, y + 3, 1, SWMono(13), SWRGB(SWInk, 0.65));
     }
-    if (rows > 10) SWText([NSString stringWithFormat:@"… and %lu more", rows - 10], 480, 472, 0.5, SWMono(12), SWRGB(SWInk, 0.65));
+    if (rows > 10) SWText([NSString stringWithFormat:@"… and %lu more", rows - 10], 480, top + 334, 0.5, SWMono(12), SWRGB(SWInk, 0.65));
     [SWRGB(SWInk, 0.2) setFill];
-    NSRectFillUsingOperation(NSMakeRect(254, 496, 452, 1), NSCompositingOperationSourceOver);
-    SWText([NSString stringWithFormat:@"%@ %@", _fields[1], [_fields[1] isEqual:@"1"] ? @"file" : @"files"], 258, 510, 0, SWHeavy(22), SWRGB(SWInk, 1));
-    SWText(_fields[0], 704, 510, 1, SWHeavy(22), SWRGB(SWInk, 1));
-    [self button:@"← KEEP SORTING" rect:NSMakeRect(230, 576, 180, 58) color:SWPaper ink:SWInk event:SW_EVENT_HOME];
-    if (rows > 0) [self button:@"MOVE TO TRASH" rect:NSMakeRect(430, 576, 300, 58) color:SWRed ink:SWPaper event:SW_EVENT_MOVE];
+    NSRectFillUsingOperation(NSMakeRect(254, foot - 8, 452, 1), NSCompositingOperationSourceOver);
+    SWText([NSString stringWithFormat:@"%@ %@", _fields[1], [_fields[1] isEqual:@"1"] ? @"file" : @"files"], 258, foot + 8, 0, SWHeavy(22), SWRGB(SWInk, 1));
+    SWText(_fields[0], 704, foot + 8, 1, SWHeavy(22), SWRGB(SWInk, 1));
+    [self button:@"← KEEP SORTING" rect:NSMakeRect(230, foot + 80, 180, 58) color:SWPaper ink:SWInk event:SW_EVENT_HOME];
+    if (rows > 0) [self button:@"MOVE TO TRASH" rect:NSMakeRect(430, foot + 80, 300, 58) color:SWRed ink:SWPaper event:SW_EVENT_MOVE];
 }
 
 - (void)drawResult {
     const NSTimeInterval age = self.reduced ? 10 : CACurrentMediaTime() - _shownAt;
     const uint32_t colors[] = {SWPaper, SWYellow, SWRed, SWBlue};
     // Confetti of torn paper.
-    for (int i = 0; i < 90; i++) {
+    for (int i = 0; i < (_fields[5].intValue ? 90 : 0); i++) {
         const CGFloat x = 40 + (i * 131) % 890, rest = 600 + (i * 29) % 80;
         const CGFloat y = MIN(rest, -40 - (i * 53) % 420 + age * (330 + (i * 17) % 140));
         [NSGraphicsContext saveGraphicsState];

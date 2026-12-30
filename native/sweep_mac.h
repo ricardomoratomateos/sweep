@@ -44,7 +44,7 @@ void sw_show_piles(const uint8_t *text, size_t text_len);
 void sw_show_deck(const uint8_t *text, size_t text_len);
 // Header "total size\0count\0", then rows "name\0size\0".
 void sw_show_summary(const uint8_t *text, size_t text_len);
-// "size\0headline\0note\0warning\0can put back\0".
+// "size\0headline\0note\0warning\0can put back\0confetti\0".
 void sw_show_result(const uint8_t *text, size_t text_len);
 // The card cannot go: it springs back and the message shows.
 void sw_refuse(const uint8_t *text, size_t text_len);
