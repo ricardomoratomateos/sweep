@@ -1,0 +1,29 @@
+namespace sweep.application
+
+/// Looks at the screenshot folders and the downloads folder. A file reached twice, through two
+/// folders or two names, is one file, so it can never count as its own duplicate.
+pub fn scan(screenshot_folders: Vec<str>, downloads: str, ledger: sweep.domain.KeptLedger) -> sweep.domain.Session needs { Disk } {
+    let items: Vec<sweep.domain.Item> = []
+    let seen: Set<str> = Set.new()
+    add_folder(downloads, true, mut items, mut seen)
+    for folder in screenshot_folders { add_folder(folder, false, mut items, mut seen) }
+
+    let digests: Vec<str> = Vec.filled(items.len(), "")
+    for index in sweep.domain.same_size_candidates(items) {
+        digests[index] = Disk.digest(items[index].entry.path.text)
+    }
+    sweep.domain.group_duplicates(mut items, digests)
+    for item in mut items {
+        if ledger.remembers(item.entry) { item.state = .Kept }
+    }
+    sweep.domain.order_for_deck(mut items)
+    sweep.domain.Session.new(move items)
+}
+
+priv fn add_folder(folder: str, in_downloads: bool, mut items: Vec<sweep.domain.Item>, mut seen: Set<str>) needs { Disk } {
+    for entry in move Disk.list(folder) {
+        if !entry.sweepable() { continue }
+        if !seen.insert("${entry.device}:${entry.inode}") { continue }
+        items.push(sweep.domain.Item { entry: move entry, in_downloads })
+    }
+}

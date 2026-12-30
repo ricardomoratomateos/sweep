@@ -1,0 +1,26 @@
+namespace sweep.application
+
+@derive(Copy)
+pub struct IoFailed {}
+
+/// Port: reading the disk. Nothing here follows links or enters folders.
+pub service Disk {
+    /// The top-level entries of `folder`; empty when it cannot be read.
+    fn list(folder: str) -> Vec<sweep.domain.FileEntry>;
+    fn look(path: str) -> Option<sweep.domain.FileEntry>;
+    /// A fingerprint of the file's bytes; empty when it cannot be read.
+    fn digest(path: str) -> str;
+}
+
+/// Port: the system's Trash. There is deliberately no way to delete.
+pub service Trash {
+    /// Returns where the file is now.
+    fn trash(path: str) -> str fails { IoFailed };
+    fn restore(trashed: str, original: str) fails { IoFailed };
+}
+
+/// Port: the memory of kept files.
+pub service KeptStore {
+    fn load() -> str;
+    fn save(text: str);
+}

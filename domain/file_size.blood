@@ -1,0 +1,24 @@
+namespace sweep.domain
+
+/// An amount of disk space. Decimal units, as the Finder shows them.
+@derive(Copy, Eq, Show)
+pub struct FileSize { pub bytes: u64 }
+
+pub fn FileSize.zero() -> FileSize { FileSize { bytes: 0 } }
+
+pub fn FileSize.plus(size: FileSize, other: FileSize) -> FileSize {
+    FileSize { bytes: size.bytes + other.bytes }
+}
+
+pub fn FileSize.label(size: FileSize) -> str {
+    if size.bytes < 1000 { return "${size.bytes} B" }
+    if size.bytes < 999_500 { return "${(size.bytes + 500) / 1000} KB" }
+    let unit: u64 = 1_000_000
+    let name = "MB"
+    if size.bytes >= 999_950_000 {
+        unit = 1_000_000_000
+        name = "GB"
+    }
+    let tenths = (size.bytes + unit / 20) / (unit / 10)
+    "${tenths / 10}.${tenths % 10} $name"
+}

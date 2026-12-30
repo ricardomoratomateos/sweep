@@ -1,0 +1,37 @@
+namespace sweep.domain
+
+/// Indices of the files that share their size with another: only those are worth reading.
+/// Empty files are not duplicates of each other in any useful way.
+pub fn same_size_candidates(items: Vec<Item>) -> Vec<u64> {
+    let counts: Map<u64, u64> = Map.new()
+    for item in items {
+        let size = item.entry.size.bytes
+        counts.insert(size, (counts.lookup(size) ?? 0) + 1)
+    }
+    let candidates: Vec<u64> = []
+    for index in 0..items.len() {
+        let size = items[index].entry.size.bytes
+        if size > 0 && (counts.lookup(size) ?? 0) > 1 { candidates.push(index) }
+    }
+    candidates
+}
+
+/// Gives the same group number to files with equal size and digest. An empty digest, from a file
+/// that could not be read, matches nothing.
+pub fn group_duplicates(mut items: Vec<Item>, digests: Vec<str>) {
+    let first: Map<str, u64> = Map.new()
+    let groups: u64 = 0
+    for index in 0..items.len() {
+        if digests[index].len() == 0 { continue }
+        let key = "${items[index].entry.size.bytes} ${digests[index]}"
+        if first.lookup(key) is .Some(other) {
+            if items[other].group == 0 {
+                groups = groups + 1
+                items[other].group = groups
+            }
+            items[index].group = items[other].group
+        } else {
+            first.insert(move key, index)
+        }
+    }
+}

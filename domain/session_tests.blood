@@ -1,0 +1,84 @@
+namespace sweep.domain
+
+fn file(path: str, size: u64) -> Item {
+    Item {
+        entry: FileEntry { path: FilePath { text: path.clone() }, size: FileSize { bytes: size }, modified: 1, device: 1, inode: size, traits: FileTraits {} },
+        in_downloads: true,
+    }
+}
+
+fn copies() -> Session {
+    let items: Vec<Item> = [file("/d/a.pdf", 10), file("/d/b.pdf", 10), file("/d/c.pdf", 10)]
+    group_duplicates(mut items, ["x", "x", "x"])
+    Session.new(move items)
+}
+
+test "the last copy of a duplicate cannot be marked" {
+    let session = copies()
+    session.decide(ItemId { index: 0 }, .Trash)?
+    session.decide(ItemId { index: 1 }, .Trash)?
+    let refused = try { session.decide(ItemId { index: 2 }, .Trash)?; false } catch { LastCopy {} => true }
+    assert refused
+    assert session.tally(.Marked).files == 2
+}
+
+test "a duplicate stays when the copy that was to survive is gone" {
+    let session = copies()
+    session.decide(ItemId { index: 0 }, .Trash)?
+    let plan = session.trash_plan([true, false, false])
+    assert plan.go.len() == 0
+    assert plan.skip[0].reason == .NoCopyLeft
+}
+
+test "a file that changed is not trashed" {
+    let session = copies()
+    session.decide(ItemId { index: 0 }, .Trash)?
+    let plan = session.trash_plan([false, true, true])
+    assert plan.go.len() == 0
+    assert plan.skip[0].reason == .Changed
+}
+
+test "undo brings the last card back" {
+    let session = copies()
+    session.decide(ItemId { index: 1 }, .Keep)?
+    session.decide(ItemId { index: 0 }, .Trash)?
+    let undone = session.undo()
+    assert undone.is_some()
+    assert session.tally(.Marked).files == 0
+    assert session.deck(.Duplicates).len() == 2
+}
+
+test "only different bytes of the same size are not duplicates" {
+    let items: Vec<Item> = [file("/d/a", 5), file("/d/b", 5), file("/d/c", 6), file("/d/d", 0), file("/d/e", 0)]
+    assert same_size_candidates(items).len() == 2
+    group_duplicates(mut items, ["x", "y", "", "", ""])
+    assert items[0].group == 0 && items[1].group == 0
+}
+
+test "hidden files, links, folders and cloud placeholders are left alone" {
+    assert file("/d/a.png", 1).entry.sweepable()
+    assert !file("/d/.a", 1).entry.sweepable()
+    let link = file("/d/a", 1)
+    link.entry.traits.symlink = true
+    assert !link.entry.sweepable()
+    let away = file("/d/a", 1)
+    away.entry.traits.cloud_placeholder = true
+    assert !away.entry.sweepable()
+}
+
+test "sizes and ages read like the Finder" {
+    assert FileSize { bytes: 14_200_000_000 }.label() == "14.2 GB"
+    assert FileSize { bytes: 512 }.label() == "512 B"
+    assert FileSize { bytes: 2_540_000 }.label() == "2.5 MB"
+    assert age_label(0, 90 * 86400 * 1_000_000_000) == "3 months old"
+}
+
+test "kept files are remembered until they change" {
+    let ledger = KeptLedger.parse("")
+    let item = file("/d/a", 5)
+    ledger.keep(item.entry)
+    let again = KeptLedger.parse(ledger.text())
+    assert again.remembers(item.entry)
+    item.entry.modified = 2
+    assert !again.remembers(item.entry)
+}

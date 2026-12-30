@@ -1,0 +1,20 @@
+namespace sweep.application
+
+pub fn decide(mut session: sweep.domain.Session, mut ledger: sweep.domain.KeptLedger, id: sweep.domain.ItemId, decision: sweep.domain.Decision) needs { KeptStore } fails { sweep.domain.LastCopy } {
+    session.decide(id, decision)?
+    if decision == .Keep {
+        ledger.keep(session.items[id.index].entry)
+        KeptStore.save(ledger.text())
+    }
+}
+
+pub fn undo(mut session: sweep.domain.Session, mut ledger: sweep.domain.KeptLedger) -> Option<sweep.domain.Undone> needs { KeptStore } {
+    let undone = session.undo()
+    if undone is .Some(step) {
+        if step.decision == .Keep {
+            ledger.forget(session.items[step.item.index].entry)
+            KeptStore.save(ledger.text())
+        }
+    }
+    undone
+}

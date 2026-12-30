@@ -1,0 +1,55 @@
+namespace sweep.application
+
+priv fn found(path: str, size: u64, inode: u64) -> sweep.domain.FileEntry {
+    sweep.domain.FileEntry { path: sweep.domain.FilePath { text: path.clone() }, size: sweep.domain.FileSize { bytes: size }, modified: 1, device: 1, inode, traits: sweep.domain.FileTraits {} }
+}
+
+/// Two downloads with the same bytes. `/d` also answers as a screenshot folder.
+priv layer TwoCopies: Disk {
+    fn list(folder: str) -> Vec<sweep.domain.FileEntry> {
+        [found("/d/a", 10, 1), found("/d/b", 10, 2)]
+    }
+
+    fn look(path: str) -> Option<sweep.domain.FileEntry> {
+        .Some(found(path, 10, if path == "/d/a" { 1 } else { 2 }))
+    }
+
+    fn digest(path: str) -> str {
+        "same"
+    }
+}
+
+priv layer WorkingTrash: Trash {
+    fn trash(path: str) -> str fails { IoFailed } {
+        "/trash$path"
+    }
+
+    fn restore(trashed: str, original: str) fails { IoFailed } {}
+}
+
+priv layer Forgetful: KeptStore {
+    fn load() -> str { "" }
+
+    fn save(text: str) {}
+}
+
+test "a folder scanned twice does not make a file its own duplicate" {
+    provide { TwoCopies } {
+        let session = scan(["/d"], "/d", sweep.domain.KeptLedger.parse(""))
+        assert session.items.len() == 2
+    }
+}
+
+test "marked files go to the Trash and can be put back" {
+    provide { TwoCopies, WorkingTrash, Forgetful } {
+        let ledger = sweep.domain.KeptLedger.parse("")
+        let session = scan([], "/d", ledger)
+        decide(mut session, mut ledger, sweep.domain.ItemId { index: 0 }, .Trash)?
+        let report = trash_marked(mut session)
+        assert report.moved.files == 1
+        assert report.receipts[0].trashed == "/trash/d/a"
+        let left = put_back(mut session, mut ledger, report.receipts)
+        assert left.len() == 0
+        assert ledger.remembers(session.items[0].entry)
+    }
+}

@@ -1,0 +1,5 @@
+dist/
+.blood/
+*.o
+.DS_Store
+.sweep-state/

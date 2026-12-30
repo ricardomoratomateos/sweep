@@ -1,0 +1,63 @@
+namespace sweep.domain
+
+/// An absolute path to a file.
+@derive(Eq, Show)
+pub struct FilePath { pub text: str }
+
+pub fn FilePath.name(path: FilePath) -> str {
+    let name = ""
+    for part in path.text.split("/") { name = part.clone() }
+    name
+}
+
+/// What the disk says about a path. Links are described, never followed.
+pub struct FileTraits {
+    pub regular: bool = true
+    pub symlink: bool = false
+    pub hidden: bool = false
+    pub cloud_placeholder: bool = false
+    pub screen_capture: bool = false
+}
+
+pub struct FileEntry {
+    pub path: FilePath
+    pub size: FileSize
+    /// Nanoseconds since 1970.
+    pub modified: u64
+    pub device: u64
+    pub inode: u64
+    pub traits: FileTraits
+}
+
+/// Only plain, visible files that are really on this disk can be swept. Folders, and so apps and
+/// packages, links and iCloud placeholders are left alone.
+pub fn FileEntry.sweepable(entry: FileEntry) -> bool {
+    let traits = entry.traits
+    traits.regular && !traits.symlink && !traits.hidden && !traits.cloud_placeholder && !entry.path.name().starts_with(".")
+}
+
+pub fn FileEntry.screenshot(entry: FileEntry) -> bool {
+    if entry.traits.screen_capture { return true }
+    let name = entry.path.name()
+    name.starts_with("Screenshot ") || name.starts_with("Screen Shot ") || name.starts_with("Screen Recording ") || name.starts_with("Captura de pantalla ")
+}
+
+/// Whether the file on disk is still the one that was looked at.
+pub fn FileEntry.unchanged(entry: FileEntry, now: FileEntry) -> bool {
+    now.sweepable() && now.size == entry.size && now.modified == entry.modified && now.inode == entry.inode && now.device == entry.device
+}
+
+/// How long ago, in words short enough for a card.
+pub fn age_label(modified: u64, now: u64) -> str {
+    let seconds = if now > modified { (now - modified) / 1_000_000_000 } else { 0 }
+    let days = seconds / 86400
+    if days == 0 { return "today" }
+    if days == 1 { return "yesterday" }
+    if days < 31 { return "$days days old" }
+    if days < 365 { return counted(days / 30, "month") }
+    counted(days / 365, "year")
+}
+
+priv fn counted(count: u64, unit: str) -> str {
+    if count == 1 { "1 $unit old" } else { "$count ${unit}s old" }
+}

@@ -1,0 +1,197 @@
+namespace sweep.domain
+
+@derive(Copy, Eq, Show)
+pub enum Pile { Screenshots, Downloads, Duplicates }
+
+@derive(Copy, Eq, Show)
+pub enum Decision { Keep, Trash }
+
+/// `Trashed` is a file that already went to the Trash.
+@derive(Copy, Eq, Show)
+pub enum State { Undecided, Kept, Marked, Trashed }
+
+@derive(Copy, Eq, Show)
+pub struct ItemId { pub index: u64 }
+
+/// One file of the session. `group` is shared by byte-identical files; 0 means it is unique.
+pub struct Item {
+    pub entry: FileEntry
+    pub in_downloads: bool
+    pub group: u64 = 0
+    pub state: State = .Undecided
+}
+
+/// The last copy of a file cannot be marked.
+@derive(Copy, Eq, Show)
+pub struct LastCopy {}
+
+@derive(Copy, Eq, Show)
+pub enum SkipReason { Changed, NoCopyLeft, Failed }
+
+@derive(Copy)
+pub struct Skip { pub item: ItemId, pub reason: SkipReason }
+
+/// What the Trash button will really do, after looking at the disk again.
+pub struct TrashPlan {
+    pub go: Vec<ItemId>
+    pub skip: Vec<Skip>
+}
+
+@derive(Copy, Eq, Show)
+pub struct Tally {
+    pub files: u64
+    pub size: FileSize
+}
+
+fn Tally.add(mut tally: Tally, size: FileSize) {
+    tally.files = tally.files + 1
+    tally.size = tally.size.plus(size)
+}
+
+@derive(Copy)
+pub struct Undone { pub item: ItemId, pub decision: Decision }
+
+/// One visit to the desk: the files found and what was decided about each.
+pub struct Session {
+    pub items: Vec<Item>
+    priv history: Vec<Undone>
+}
+
+pub fn Session.new(move items: Vec<Item>) -> Session {
+    Session { items, history: [] }
+}
+
+pub fn Session.belongs(session: Session, id: ItemId, pile: Pile) -> bool {
+    let item = session.items.view_of()[id.index..id.index + 1]
+    match pile {
+        .Screenshots => item[0].entry.screenshot(),
+        .Downloads => item[0].in_downloads && !item[0].entry.screenshot(),
+        .Duplicates => item[0].group != 0,
+    }
+}
+
+/// The cards still to be decided, biggest first; duplicates stay next to their copies.
+pub fn Session.deck(session: Session, pile: Pile) -> Vec<ItemId> {
+    let deck: Vec<ItemId> = []
+    for index in 0..session.items.len() {
+        let id = ItemId { index }
+        if session.items[index].state == .Undecided && session.belongs(id, pile) { deck.push(id) }
+    }
+    deck
+}
+
+pub fn Session.pile_tally(session: Session, pile: Pile) -> Tally {
+    let tally = Tally { files: 0, size: FileSize.zero() }
+    for id in session.deck(pile) { tally.add(session.items[id.index].entry.size) }
+    tally
+}
+
+pub fn Session.tally(session: Session, state: State) -> Tally {
+    let tally = Tally { files: 0, size: FileSize.zero() }
+    for index in 0..session.items.len() {
+        if session.items[index].state == state { tally.add(session.items[index].entry.size) }
+    }
+    tally
+}
+
+/// The copies of the same bytes that are neither marked nor gone, not counting `id`.
+pub fn Session.other_copies(session: Session, id: ItemId) -> u64 {
+    let group = session.items[id.index].group
+    let count: u64 = 0
+    for index in 0..session.items.len() {
+        let state = session.items[index].state
+        if index != id.index && session.items[index].group == group && state != .Marked && state != .Trashed { count = count + 1 }
+    }
+    count
+}
+
+pub fn Session.decide(mut session: Session, id: ItemId, decision: Decision) fails { LastCopy } {
+    if session.items[id.index].state != .Undecided { return }
+    if decision == .Trash && session.items[id.index].group != 0 && session.other_copies(id) == 0 { fail LastCopy {} }
+    session.items[id.index].state = match decision {
+        .Keep => .Kept,
+        .Trash => .Marked,
+    }
+    session.history.push(Undone { item: id, decision })
+}
+
+pub fn Session.can_undo(session: Session) -> bool { session.history.len() > 0 }
+
+pub fn Session.undo(mut session: Session) -> Option<Undone> {
+    if session.history.len() == 0 { return .None }
+    let last = session.history[session.history.len() - 1]
+    let _ = try { session.history.pop()? } catch { _ => last }
+    session.items[last.item.index].state = .Undecided
+    .Some(last)
+}
+
+pub fn Session.marked(session: Session) -> Vec<ItemId> {
+    let marked: Vec<ItemId> = []
+    for index in 0..session.items.len() {
+        if session.items[index].state == .Marked { marked.push(ItemId { index }) }
+    }
+    marked
+}
+
+/// `unchanged[i]` says whether item `i` is still on disk as it was. A marked file that changed is
+/// left alone, and so is a whole group of duplicates when no other copy of it is still there.
+pub fn Session.trash_plan(session: Session, unchanged: Vec<bool>) -> TrashPlan {
+    let plan = TrashPlan { go: [], skip: [] }
+    for id in session.marked() {
+        if !unchanged[id.index] {
+            plan.skip.push(Skip { item: id, reason: .Changed })
+        } else if session.items[id.index].group != 0 && !session.survivor_on_disk(id, unchanged) {
+            plan.skip.push(Skip { item: id, reason: .NoCopyLeft })
+        } else {
+            plan.go.push(id)
+        }
+    }
+    plan
+}
+
+priv fn Session.survivor_on_disk(session: Session, id: ItemId, unchanged: Vec<bool>) -> bool {
+    let group = session.items[id.index].group
+    for index in 0..session.items.len() {
+        let state = session.items[index].state
+        if session.items[index].group == group && state != .Marked && state != .Trashed && unchanged[index] { return true }
+    }
+    false
+}
+
+/// After the trash step nothing decided before can be undone.
+pub fn Session.confirm_trashed(mut session: Session, id: ItemId) {
+    session.items[id.index].state = .Trashed
+    session.history = []
+}
+
+/// A file taken back from the Trash is remembered as kept.
+pub fn Session.confirm_restored(mut session: Session, id: ItemId) {
+    session.items[id.index].state = .Kept
+}
+
+/// Biggest first, with the copies of a duplicate next to each other.
+pub fn order_for_deck(mut items: Vec<Item>) {
+    items.sort_by { (a: Item, b: Item) -> std.Ordering =>
+        if a.entry.size.bytes != b.entry.size.bytes {
+            b.entry.size.bytes.cmp(a.entry.size.bytes)
+        } else if a.group != b.group {
+            a.group.cmp(b.group)
+        } else {
+            a.entry.path.text.cmp(b.entry.path.text)
+        }
+    }
+}
+
+/// "Copy 2 of 3" for a duplicate, counting the copies that are still around.
+pub fn Session.copy_label(session: Session, id: ItemId) -> str {
+    let group = session.items[id.index].group
+    if group == 0 { return "" }
+    let number: u64 = 0
+    let total: u64 = 0
+    for index in 0..session.items.len() {
+        if session.items[index].group != group || session.items[index].state == .Trashed { continue }
+        total = total + 1
+        if index <= id.index { number = number + 1 }
+    }
+    "Copy $number of $total"
+}

@@ -1,0 +1,39 @@
+namespace sweep.domain
+
+/// The files the user chose to keep, as remembered between launches. A file that changed since
+/// is a new file and shows up again.
+pub struct KeptLedger { priv keys: Set<str> }
+
+priv fn key_of(entry: FileEntry) -> str {
+    "${entry.size.bytes} ${entry.modified} ${entry.path.text}"
+}
+
+/// One line per file. A name with a line break is simply not remembered.
+pub fn KeptLedger.parse(text: str) -> KeptLedger {
+    let keys: Set<str> = Set.new()
+    for line in text.split("\n") {
+        if line.len() > 0 { let _ = keys.insert(line.clone()) }
+    }
+    KeptLedger { keys }
+}
+
+pub fn KeptLedger.remembers(ledger: KeptLedger, entry: FileEntry) -> bool {
+    ledger.keys.contains(key_of(entry))
+}
+
+pub fn KeptLedger.keep(mut ledger: KeptLedger, entry: FileEntry) {
+    let _ = ledger.keys.insert(key_of(entry))
+}
+
+pub fn KeptLedger.forget(mut ledger: KeptLedger, entry: FileEntry) {
+    let _ = ledger.keys.remove(key_of(entry))
+}
+
+pub fn KeptLedger.text(ledger: KeptLedger) -> str {
+    let text = ""
+    for key in ledger.keys.items_view() {
+        text.push(key)
+        text.push("\n")
+    }
+    text
+}

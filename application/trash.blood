@@ -1,0 +1,56 @@
+namespace sweep.application
+
+pub struct Receipt {
+    pub item: sweep.domain.ItemId
+    pub trashed: str
+}
+
+pub struct TrashReport {
+    pub receipts: Vec<Receipt>
+    pub moved: sweep.domain.Tally
+    pub skipped: Vec<sweep.domain.Skip>
+}
+
+/// Moves the marked files to the Trash, after looking at each of them, and at the copies that
+/// are meant to survive, once more.
+pub fn trash_marked(mut session: sweep.domain.Session) -> TrashReport needs { Disk, Trash } {
+    let unchanged: Vec<bool> = Vec.filled(session.items.len(), false)
+    for index in 0..session.items.len() {
+        if session.items[index].state != .Marked && session.items[index].group == 0 { continue }
+        if Disk.look(session.items[index].entry.path.text) is .Some(now) {
+            unchanged[index] = session.items[index].entry.unchanged(now)
+        }
+    }
+    let plan = session.trash_plan(unchanged)
+    let report = TrashReport { receipts: [], moved: sweep.domain.Tally { files: 0, size: sweep.domain.FileSize.zero() }, skipped: [] }
+    for skip in plan.skip { report.skipped.push(skip) }
+    for id in plan.go {
+        try {
+            let trashed = Trash.trash(session.items[id.index].entry.path.text)?
+            report.moved.files = report.moved.files + 1
+            report.moved.size = report.moved.size.plus(session.items[id.index].entry.size)
+            report.receipts.push(Receipt { item: id, trashed })
+            session.confirm_trashed(id)
+        } catch {
+            IoFailed {} => report.skipped.push(sweep.domain.Skip { item: id, reason: .Failed }),
+        }
+    }
+    report
+}
+
+/// Takes the files back out of the Trash. Returns the receipts of those that could not be
+/// restored, so they can be tried again.
+pub fn put_back(mut session: sweep.domain.Session, mut ledger: sweep.domain.KeptLedger, receipts: Vec<Receipt>) -> Vec<Receipt> needs { Trash, KeptStore } {
+    let left: Vec<Receipt> = []
+    for receipt in receipts {
+        try {
+            Trash.restore(receipt.trashed, session.items[receipt.item.index].entry.path.text)?
+            session.confirm_restored(receipt.item)
+            ledger.keep(session.items[receipt.item.index].entry)
+        } catch {
+            IoFailed {} => left.push(Receipt { item: receipt.item, trashed: receipt.trashed.clone() }),
+        }
+    }
+    KeptStore.save(ledger.text())
+    left
+}
