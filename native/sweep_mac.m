@@ -53,28 +53,39 @@ size_t sw_look(const uint8_t *path, size_t path_len, uint8_t *out, size_t out_le
     }
 }
 
+static void SWPump(NSDate *until) {
+    NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
+    if (event) [NSApp sendEvent:event];
+}
+
+static NSString *SWDigest(NSString *path) {
+    const int file = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW);
+    if (file < 0) return @"";
+    CC_SHA256_CTX context;
+    CC_SHA256_Init(&context);
+    NSMutableData *block = [NSMutableData dataWithLength:1 << 20];
+    ssize_t got;
+    while ((got = read(file, block.mutableBytes, block.length)) > 0) CC_SHA256_Update(&context, block.bytes, (CC_LONG)got);
+    close(file);
+    if (got < 0) return @"";
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &context);
+    NSMutableString *hex = [NSMutableString string];
+    for (size_t i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+
 size_t sw_digest(const uint8_t *path, size_t path_len, uint8_t *out, size_t out_len) {
     @autoreleasepool {
-        const int file = open(SWString(path, path_len).fileSystemRepresentation, O_RDONLY | O_NOFOLLOW);
-        if (file < 0 || out_len < CC_SHA256_DIGEST_LENGTH * 2) {
-            if (file >= 0) close(file);
-            return 0;
-        }
-        CC_SHA256_CTX context;
-        CC_SHA256_Init(&context);
-        static uint8_t block[1 << 18];
-        ssize_t got;
-        while ((got = read(file, block, sizeof block)) > 0) CC_SHA256_Update(&context, block, (CC_LONG)got);
-        close(file);
-        if (got < 0) return 0;
-        uint8_t digest[CC_SHA256_DIGEST_LENGTH];
-        CC_SHA256_Final(digest, &context);
-        static const char hex[] = "0123456789abcdef";
-        for (size_t i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
-            out[i * 2] = (uint8_t)hex[digest[i] >> 4];
-            out[i * 2 + 1] = (uint8_t)hex[digest[i] & 15];
-        }
-        return CC_SHA256_DIGEST_LENGTH * 2;
+        NSString *file = SWString(path, path_len);
+        __block NSString *digest = nil;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+          NSString *result = SWDigest(file);
+          dispatch_async(dispatch_get_main_queue(), ^{ digest = result; });
+        });
+        // Large files take seconds, and the window has to stay alive meanwhile.
+        while (!digest) SWPump([NSDate dateWithTimeIntervalSinceNow:0.02]);
+        return SWCopy([digest dataUsingEncoding:NSUTF8StringEncoding], out, out_len);
     }
 }
 
@@ -261,11 +272,6 @@ void sw_app_init(int32_t testing) {
             [NSApp activate];
         }
     }
-}
-
-static void SWPump(NSDate *until) {
-    NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
-    if (event) [NSApp sendEvent:event];
 }
 
 int32_t sw_next_event(void) {
