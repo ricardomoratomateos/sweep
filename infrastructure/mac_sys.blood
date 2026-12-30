@@ -1,0 +1,33 @@
+/// `native/sweep_mac.h`, the contract with the Objective-C shim.
+namespace sweep.infrastructure
+
+pub const SW_EVENT_QUIT: i32 = 0
+pub const SW_EVENT_LOOK: i32 = 1
+pub const SW_EVENT_PILE: i32 = 2
+pub const SW_EVENT_KEEP: i32 = 3
+pub const SW_EVENT_TRASH: i32 = 4
+pub const SW_EVENT_UNDO: i32 = 5
+pub const SW_EVENT_REVIEW: i32 = 6
+pub const SW_EVENT_MOVE: i32 = 7
+pub const SW_EVENT_PUT_BACK: i32 = 8
+pub const SW_EVENT_HOME: i32 = 9
+
+pub extern service MacSys {
+    fn list(folder: [u8], mut out: [u8]) -> u64 = "sw_list"
+    fn look(path: [u8], mut out: [u8]) -> u64 = "sw_look"
+    fn digest(path: [u8], mut out: [u8]) -> u64 = "sw_digest"
+    fn trash(path: [u8], mut out: [u8]) -> u64 = "sw_trash"
+    fn restore(from: [u8], to: [u8]) -> i32 = "sw_restore"
+    fn screenshot_folder(mut out: [u8]) -> u64 = "sw_screenshot_folder"
+    fn app_init(testing: i32) = "sw_app_init"
+    fn next_event() -> i32 = "sw_next_event"
+    fn event_argument() -> u32 = "sw_event_argument"
+    fn now_seconds() -> i64 = "sw_now_seconds"
+    fn show_welcome(folders: [u8]) = "sw_show_welcome"
+    fn show_scanning() = "sw_show_scanning"
+    fn show_piles(text: [u8]) = "sw_show_piles"
+    fn show_deck(text: [u8]) = "sw_show_deck"
+    fn show_summary(text: [u8]) = "sw_show_summary"
+    fn show_result(text: [u8]) = "sw_show_result"
+    fn refuse(text: [u8]) = "sw_refuse"
+}

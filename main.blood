@@ -1,0 +1,110 @@
+namespace sweep
+
+struct Folders {
+    screenshots: Vec<str>
+    downloads: str
+    state: str
+}
+
+/// `sweep` looks at the Desktop and Downloads. `sweep --root DIR` looks only at DIR/Desktop and
+/// DIR/Downloads and keeps its memory inside DIR, for trying it out on made-up files.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    // Anything unexpected stops here: a mistyped --root must never fall back to the real folders.
+    let root = ""
+    if args.len() == 2 && args[0] == "--root" && args[1].starts_with("/") {
+        root = args[1].clone()
+    } else if args.len() != 0 && !(args.len() == 1 && args[0].starts_with("-psn_")) {
+        std.sys.Stdio.eprintln("usage: sweep [--root /absolute/folder]")
+        return 2
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.len() == 0 {
+        std.sys.Stdio.eprintln("sweep: the home folder was not found")
+        return 1
+    }
+    provide { sweep.infrastructure.MacSys } {
+        sweep.infrastructure.MacSys.app_init(if root.len() > 0 { 1 } else { 0 })
+        let folders = folders_of(root, home)
+        let state = folders.state.clone()
+        provide { sweep.application.Disk.Mac, sweep.application.Trash.Mac, sweep.application.KeptStore.File(move state) } {
+            run(folders, home)
+        }
+    }
+    0
+}
+
+fn folders_of(root: str, home: str) -> Folders needs { sweep.infrastructure.MacSys } {
+    if root.len() > 0 {
+        return Folders { screenshots: ["$root/Desktop"], downloads: "$root/Downloads", state: "$root/.sweep-state" }
+    }
+    let screenshots: Vec<str> = ["$home/Desktop"]
+    let custom = sweep.infrastructure.custom_screenshot_folder()
+    if custom.len() > 0 && custom != "$home/Desktop" && custom != "$home/Downloads" { screenshots.push(move custom) }
+    Folders { screenshots, downloads: "$home/Downloads", state: "$home/Library/Application Support/Sweep" }
+}
+
+@derive(Copy, Eq)
+enum Screen { Welcome, Piles, Deck, Summary, Result }
+
+fn run(folders: Folders, home: str) needs { sweep.infrastructure.MacSys, sweep.application.Disk, sweep.application.Trash, sweep.application.KeptStore } {
+    let listed: Vec<str> = []
+    for folder in folders.screenshots { listed.push(folder.clone()) }
+    listed.push(folders.downloads.clone())
+    sweep.infrastructure.show_welcome(listed, home)
+
+    let ledger = sweep.domain.KeptLedger.parse(sweep.application.KeptStore.load())
+    let session = sweep.domain.Session.new([])
+    let receipts: Vec<sweep.application.Receipt> = []
+    let screen: Screen = .Welcome
+    let pile: sweep.domain.Pile = .Screenshots
+
+    while true {
+        let event = sweep.infrastructure.MacSys.next_event()
+        if event == sweep.infrastructure.SW_EVENT_QUIT { break }
+        if event == sweep.infrastructure.SW_EVENT_LOOK && screen == .Welcome {
+            sweep.infrastructure.MacSys.show_scanning()
+            session = sweep.application.scan(folders.screenshots, folders.downloads, ledger)
+            screen = .Piles
+            sweep.infrastructure.show_piles(session)
+        } else if event == sweep.infrastructure.SW_EVENT_PILE && screen == .Piles {
+            let argument = sweep.infrastructure.MacSys.event_argument()
+            pile = if argument == 0 { .Screenshots } else if argument == 1 { .Downloads } else { .Duplicates }
+            screen = .Deck
+            sweep.infrastructure.show_deck(session, pile, 0)
+        } else if (event == sweep.infrastructure.SW_EVENT_KEEP || event == sweep.infrastructure.SW_EVENT_TRASH) && screen == .Deck {
+            let deck = session.deck(pile)
+            if deck.len() == 0 { continue }
+            let decision: sweep.domain.Decision = if event == sweep.infrastructure.SW_EVENT_KEEP { .Keep } else { .Trash }
+            try {
+                sweep.application.decide(mut session, mut ledger, deck[0], decision)?
+                sweep.infrastructure.show_deck(session, pile, 0)
+            } catch {
+                sweep.domain.LastCopy {} => sweep.infrastructure.refuse("That is the last copy. It stays."),
+            }
+        } else if event == sweep.infrastructure.SW_EVENT_UNDO && screen != .Welcome && screen != .Result {
+            if sweep.application.undo(mut session, mut ledger) is .Some(step) {
+                if !session.belongs(step.item, pile) || screen != .Deck {
+                    pile = if session.belongs(step.item, .Screenshots) { .Screenshots } else if session.belongs(step.item, .Downloads) { .Downloads } else { .Duplicates }
+                }
+                screen = .Deck
+                sweep.infrastructure.show_deck(session, pile, if step.decision == .Keep { 1 } else { -1 })
+            }
+        } else if event == sweep.infrastructure.SW_EVENT_REVIEW && (screen == .Deck || screen == .Piles) {
+            screen = .Summary
+            sweep.infrastructure.show_summary(session)
+        } else if event == sweep.infrastructure.SW_EVENT_MOVE && screen == .Summary {
+            let report = sweep.application.trash_marked(mut session)
+            screen = .Result
+            sweep.infrastructure.show_moved(report)
+            receipts = move report.receipts
+        } else if event == sweep.infrastructure.SW_EVENT_PUT_BACK && screen == .Result && receipts.len() > 0 {
+            let before = receipts.len()
+            receipts = sweep.application.put_back(mut session, mut ledger, receipts)
+            sweep.infrastructure.show_put_back(before - receipts.len(), receipts.len())
+        } else if event == sweep.infrastructure.SW_EVENT_HOME && screen != .Welcome {
+            screen = .Piles
+            sweep.infrastructure.show_piles(session)
+        }
+    }
+}

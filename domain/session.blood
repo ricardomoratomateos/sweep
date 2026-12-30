@@ -120,7 +120,7 @@ pub fn Session.can_undo(session: Session) -> bool { session.history.len() > 0 }
 pub fn Session.undo(mut session: Session) -> Option<Undone> {
     if session.history.len() == 0 { return .None }
     let last = session.history[session.history.len() - 1]
-    let _ = try { session.history.pop()? } catch { _ => last }
+    session.history.truncate(session.history.len() - 1)
     session.items[last.item.index].state = .Undecided
     .Some(last)
 }

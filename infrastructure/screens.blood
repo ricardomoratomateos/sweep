@@ -1,0 +1,117 @@
+/// Turns the session into the words each screen shows.
+namespace sweep.infrastructure
+
+priv fn field(mut out: std.bytes.Bytes, text: str) {
+    out.push_str(text)
+    out.push_byte(0)
+}
+
+pub fn show_welcome(folders: Vec<str>, home: str) needs { MacSys } {
+    let out = std.bytes.Bytes.new()
+    let prefix = "$home/"
+    for folder in folders {
+        if folder.starts_with(prefix) { field(mut out, folder.replace(prefix, "~/")) } else { field(mut out, folder) }
+    }
+    MacSys.show_welcome(out.view_of())
+}
+
+pub fn show_piles(session: sweep.domain.Session) needs { MacSys } {
+    let out = std.bytes.Bytes.new()
+    let piles: Vec<sweep.domain.Pile> = [.Screenshots, .Downloads, .Duplicates]
+    for pile in piles {
+        let tally = session.pile_tally(pile)
+        let noun = if tally.files == 1 { "file" } else { "files" }
+        field(mut out, "${tally.files} $noun")
+        field(mut out, tally.size.label())
+        field(mut out, "${tally.files}")
+    }
+    let marked = session.tally(.Marked)
+    field(mut out, marked.size.label())
+    field(mut out, "${marked.files}")
+    MacSys.show_piles(out.view_of())
+}
+
+/// `enter` brings the top card back from the side it left by.
+pub fn show_deck(session: sweep.domain.Session, pile: sweep.domain.Pile, enter: i64) needs { MacSys } {
+    let out = std.bytes.Bytes.new()
+    let deck = session.deck(pile)
+    let marked = session.tally(.Marked)
+    let title = match pile {
+        .Screenshots => "SCREENSHOTS",
+        .Downloads => "DOWNLOADS",
+        .Duplicates => "DUPLICATES",
+    }
+    field(mut out, title)
+    field(mut out, "${deck.len()}")
+    field(mut out, marked.size.label())
+    field(mut out, "${marked.files}")
+    field(mut out, if session.can_undo() { "1" } else { "0" })
+    field(mut out, "$enter")
+    let now = std.num.max(MacSys.now_seconds(), 0).to_u64() * 1_000_000_000
+    for position in 0..std.num.min(deck.len(), 3) {
+        let id = deck[position]
+        let path = session.items[id.index].entry.path.text.clone()
+        field(mut out, session.items[id.index].entry.path.name())
+        field(mut out, path)
+        field(mut out, "${session.items[id.index].entry.size.label()} · ${sweep.domain.age_label(session.items[id.index].entry.modified, now)}")
+        field(mut out, session.copy_label(id))
+    }
+    MacSys.show_deck(out.view_of())
+}
+
+pub fn show_summary(session: sweep.domain.Session) needs { MacSys } {
+    let out = std.bytes.Bytes.new()
+    let marked = session.tally(.Marked)
+    field(mut out, marked.size.label())
+    field(mut out, "${marked.files}")
+    for id in session.marked() {
+        field(mut out, session.items[id.index].entry.path.name())
+        field(mut out, session.items[id.index].entry.size.label())
+    }
+    MacSys.show_summary(out.view_of())
+}
+
+priv fn result(size: str, headline: str, note: str, warning: str, can_put_back: bool) needs { MacSys } {
+    let out = std.bytes.Bytes.new()
+    field(mut out, size)
+    field(mut out, headline)
+    field(mut out, note)
+    field(mut out, warning)
+    field(mut out, if can_put_back { "1" } else { "0" })
+    MacSys.show_result(out.view_of())
+}
+
+pub fn show_moved(report: sweep.application.TrashReport) needs { MacSys } {
+    let changed: u64 = 0
+    let last_copy: u64 = 0
+    let failed: u64 = 0
+    for skip in report.skipped {
+        match skip.reason {
+            .Changed => { changed = changed + 1 }
+            .NoCopyLeft => { last_copy = last_copy + 1 }
+            .Failed => { failed = failed + 1 }
+        }
+    }
+    let warning = ""
+    if changed > 0 { warning.push("Skipped $changed that changed since you looked. ") }
+    if last_copy > 0 { warning.push("Skipped $last_copy with no other copy left. ") }
+    if failed > 0 { warning.push("$failed could not be moved. ") }
+    let moved = report.moved.files > 0
+    result(
+        report.moved.size.label(),
+        if moved { "moved to the Trash" } else { "nothing was moved" },
+        if moved { "The space comes back when you empty the Trash." } else { "Your files are where they were." },
+        warning,
+        moved,
+    )
+}
+
+pub fn show_put_back(restored: u64, left: u64) needs { MacSys } {
+    let noun = if restored == 1 { "file is" } else { "files are" }
+    let warning = if left > 0 { "$left could not be put back. Look in the Trash." } else { "" }
+    result("$restored", "$noun back where they were", "They count as kept, so Sweep will not ask about them again.", warning, left > 0)
+}
+
+pub fn refuse(message: str) needs { MacSys } {
+    MacSys.refuse(std.bytes.of_str(message))
+}

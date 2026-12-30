@@ -1,5 +1,16 @@
 Package {
     name: "sweep"
     version: "0.1.0"
+    entry: "sweep.main"
+    // No .Net, on purpose: nothing about your files leaves the Mac.
     caps: [.Fs, .Env, .Stdio, .Clock]
+    ffi: Ffi {
+        symbols: ["sw_*"]
+        macos: Link {
+            c_sources: ["native/sweep_mac.m", "native/sweep_view.m"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-O2", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "Foundation", "QuartzCore", "QuickLookThumbnailing"]
+        }
+    }
 }

@@ -11,6 +11,7 @@ pub fn FilePath.name(path: FilePath) -> str {
 }
 
 /// What the disk says about a path. Links are described, never followed.
+@derive(Copy)
 pub struct FileTraits {
     pub regular: bool = true
     pub symlink: bool = false

@@ -1,0 +1,122 @@
+namespace sweep.infrastructure
+
+priv const FIELDS: u64 = 6
+
+/// Text from a shim call that copies only when the buffer is big enough. Empty on failure.
+priv fn text_of(bytes: Vec<u8>, length: u64) -> str {
+    if length == 0 || length > bytes.len() { return "" }
+    try { std.text.from_utf8_slice(bytes.view_of()[0..length])? } catch {
+        std.Malformed { .. } => "",
+    }
+}
+
+priv fn number(text: str) -> u64 {
+    try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => 0,
+    }
+}
+
+/// Reads the records of `native/sweep_mac.h` for files in `folder`.
+pub fn entries_of(folder: str, records: str) -> Vec<sweep.domain.FileEntry> {
+    let fields = records.split("/")
+    let entries: Vec<sweep.domain.FileEntry> = []
+    loop (at: u64 = 0) {
+        if at + FIELDS > fields.len() { break }
+        let flags = number(fields[at + 5])
+        entries.push(sweep.domain.FileEntry {
+            path: sweep.domain.FilePath { text: "$folder/${fields[at]}" },
+            size: sweep.domain.FileSize { bytes: number(fields[at + 1]) },
+            modified: number(fields[at + 2]),
+            device: number(fields[at + 3]),
+            inode: number(fields[at + 4]),
+            traits: sweep.domain.FileTraits {
+                regular: flags % 2 == 1,
+                symlink: flags / 2 % 2 == 1,
+                hidden: flags / 4 % 2 == 1,
+                cloud_placeholder: flags / 8 % 2 == 1,
+                screen_capture: flags / 16 % 2 == 1,
+            },
+        })
+        continue(at + FIELDS)
+    }
+    entries
+}
+
+/// `Disk` through the shim, which never follows links.
+pub layer sweep.application.Disk.Mac: sweep.application.Disk needs { MacSys } {
+    fn list(folder: str) -> Vec<sweep.domain.FileEntry> {
+        let path = std.bytes.of_str(folder)
+        let none: Vec<u8> = []
+        let needed = MacSys.list(path, mut none)
+        // Room to spare, in case a file arrives between the two calls.
+        let buffer: Vec<u8> = Vec.filled(needed + 4096, 0)
+        let length = MacSys.list(path, mut buffer)
+        entries_of(folder, text_of(buffer, length))
+    }
+
+    fn look(path: str) -> Option<sweep.domain.FileEntry> {
+        let buffer: Vec<u8> = Vec.filled(2048, 0)
+        let length = MacSys.look(std.bytes.of_str(path), mut buffer)
+        let record = text_of(buffer, length)
+        let folder = ""
+        let parts = path.split("/")
+        for index in 1..parts.len() - 1 {
+            folder.push("/")
+            folder.push(parts[index])
+        }
+        let entries = entries_of(folder, record)
+        if entries.len() == 0 { .None } else { .Some(entries.pop() ?? return .None) }
+    }
+
+    fn digest(path: str) -> str {
+        let buffer: Vec<u8> = Vec.filled(64, 0)
+        let length = MacSys.digest(std.bytes.of_str(path), mut buffer)
+        text_of(buffer, length)
+    }
+}
+
+/// `Trash` on the system's Trash.
+pub layer sweep.application.Trash.Mac: sweep.application.Trash needs { MacSys } {
+    fn trash(path: str) -> str fails { sweep.application.IoFailed } {
+        let buffer: Vec<u8> = Vec.filled(4096, 0)
+        let length = MacSys.trash(std.bytes.of_str(path), mut buffer)
+        let trashed = text_of(buffer, length)
+        if trashed.len() == 0 { fail sweep.application.IoFailed {} }
+        trashed
+    }
+
+    fn restore(trashed: str, original: str) fails { sweep.application.IoFailed } {
+        if MacSys.restore(std.bytes.of_str(trashed), std.bytes.of_str(original)) != 1 {
+            fail sweep.application.IoFailed {}
+        }
+    }
+}
+
+/// `KeptStore` as one small file.
+pub layer sweep.application.KeptStore.File(move folder: str): sweep.application.KeptStore needs { std.sys.Fs, std.sys.Stdio } {
+    fn load() -> str {
+        // No file yet is the normal first launch.
+        try {
+            if !std.sys.Fs.exists("$folder/kept")? { return "" }
+            std.sys.Fs.read_text("$folder/kept")?
+        } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("sweep: cannot read $path: $kind"); "" }
+            std.Malformed { at } => { std.sys.Stdio.eprintln("sweep: the memory of kept files is damaged at byte $at"); "" }
+        }
+    }
+
+    fn save(text: str) {
+        try {
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.write_text("$folder/kept", text)?
+        } catch {
+            std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("sweep: cannot write $path: $kind"),
+        }
+    }
+}
+
+pub fn custom_screenshot_folder() -> str needs { MacSys } {
+    let buffer: Vec<u8> = Vec.filled(4096, 0)
+    let length = MacSys.screenshot_folder(mut buffer)
+    text_of(buffer, length)
+}
