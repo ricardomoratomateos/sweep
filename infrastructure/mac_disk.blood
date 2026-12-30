@@ -5,9 +5,7 @@ priv const FIELDS: u64 = 6
 /// Text from a shim call that copies only when the buffer is big enough. Empty on failure.
 priv fn text_of(bytes: Vec<u8>, length: u64) -> str {
     if length == 0 || length > bytes.len() { return "" }
-    try { std.text.from_utf8_slice(bytes.view_of()[0..length])? } catch {
-        std.Malformed { .. } => "",
-    }
+    std.text.from_utf8_slice(bytes.view_of()[0..length]) ?? ""
 }
 
 priv fn number(text: str) -> u64 {

@@ -426,8 +426,8 @@ static void SWTapeStrip(CGFloat x, CGFloat y, CGFloat width, CGFloat degrees) {
 
 - (void)drawWelcome {
     // Scraps of a messy desk around the edges.
-    const CGFloat scraps[][4] = {{40, 90, 130, -14}, {770, 60, 150, 11}, {60, 470, 120, 9},
-                                 {790, 450, 130, -8}, {190, 560, 100, -4}, {660, 565, 110, 15}};
+    const CGFloat scraps[][4] = {{40, 90, 130, -14}, {770, 60, 150, 11}, {48, 430, 120, 9},
+                                 {800, 430, 120, -8}, {100, 590, 100, -4}, {760, 600, 100, 15}};
     for (int i = 0; i < 6; i++) {
         [NSGraphicsContext saveGraphicsState];
         SWTurn(scraps[i][0] + 60, scraps[i][1] + 70, scraps[i][3]);
@@ -450,7 +450,8 @@ static void SWTapeStrip(CGFloat x, CGFloat y, CGFloat width, CGFloat degrees) {
 }
 
 - (void)drawPiles {
-    SWText(@"PICK A PILE", 480, 76, 0.5, SWHeavy(72), SWRGB(SWPaper, 1));
+    SWText(@"PICK A PILE", 480, 70, 0.5, SWHeavy(72), SWRGB(SWPaper, 1));
+    SWText(@"Biggest files come first.", 480, 164, 0.5, SWHeavy(22), SWRGB(SWYellow, 1));
     NSArray<NSString *> *names = @[ @"SCREENSHOTS", @"DOWNLOADS", @"DUPLICATES" ];
     const uint32_t accents[] = {SWBlue, SWRed, 0x8A5A2B};
     for (int pile = 0; pile < 3; pile++) {
@@ -459,24 +460,24 @@ static void SWTapeStrip(CGFloat x, CGFloat y, CGFloat width, CGFloat degrees) {
         const CGFloat fade = count > 0 ? 1 : 0.45;
         for (int i = MIN(count, 6); i >= 1; i--) {
             [NSGraphicsContext saveGraphicsState];
-            SWTurn(x + 110, 350, ((i * 47 + pile * 13) % 15) - 7.0);
-            SWSheet(NSMakeRect(x, 210, 220, 280), SWRGB(0xE9ECE8, 1), 6);
+            SWTurn(x + 110, 380, ((i * 47 + pile * 13) % 15) - 7.0);
+            SWSheet(NSMakeRect(x, 240, 220, 280), SWRGB(0xE9ECE8, 1), 6);
             [NSGraphicsContext restoreGraphicsState];
         }
-        const NSRect top = NSMakeRect(x, 210, 220, 280);
+        const NSRect top = NSMakeRect(x, 240, 220, 280);
         SWSheet(top, SWRGB(SWPaper, fade), 14);
         [SWRGB(accents[pile], fade) setFill];
-        NSRectFill(NSMakeRect(x, 210, 220, 12));
-        SWText(names[pile], x + 110, 244, 0.5, SWHeavy(30), SWRGB(SWInk, fade));
-        SWText(_fields[pile * 3 + 1], x + 110, 300, 0.5, SWHeavy(52), SWRGB(accents[pile], fade));
-        SWText(_fields[pile * 3], x + 110, 372, 0.5, SWMono(14), SWRGB(SWInk, 0.7 * fade));
-        SWText(count > 0 ? @"sort it →" : @"all clear", x + 110, 440, 0.5, SWHeavy(20), SWRGB(SWInk, fade));
-        SWTapeStrip(x + 110, 212, 90, pile == 1 ? 4 : -3);
+        NSRectFill(NSMakeRect(x, 240, 220, 12));
+        SWText(names[pile], x + 110, 274, 0.5, SWHeavy(30), SWRGB(SWInk, fade));
+        SWText(_fields[pile * 3 + 1], x + 110, 330, 0.5, SWHeavy(52), SWRGB(accents[pile], fade));
+        SWText(_fields[pile * 3], x + 110, 402, 0.5, SWMono(14), SWRGB(SWInk, 0.7 * fade));
+        SWText(count > 0 ? @"sort it →" : @"all clear", x + 110, 470, 0.5, SWHeavy(20), SWRGB(SWInk, fade));
+        SWTapeStrip(x + 110, 242, 90, pile == 1 ? 4 : -3);
         if (count > 0) [self hit:top event:SW_EVENT_PILE argument:(uint32_t)pile];
     }
     const int marked = _fields[10].intValue;
     if (marked > 0) {
-        [self button:[NSString stringWithFormat:@"REVIEW %@ MARKED", _fields[9]] rect:NSMakeRect(350, 560, 260, 56) color:SWYellow ink:SWInk event:SW_EVENT_REVIEW];
+        [self button:[NSString stringWithFormat:@"REVIEW %@ MARKED", _fields[9]] rect:NSMakeRect(340, 580, 280, 56) color:SWYellow ink:SWInk event:SW_EVENT_REVIEW];
     }
 }
 
