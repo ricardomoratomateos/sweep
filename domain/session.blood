@@ -1,7 +1,7 @@
 namespace sweep.domain
 
 @derive(Copy, Eq, Show)
-pub enum Pile { Screenshots, Downloads, Duplicates }
+pub enum Pile { Screenshots, Files, Duplicates }
 
 @derive(Copy, Eq, Show)
 pub enum Decision { Keep, Trash }
@@ -16,7 +16,6 @@ pub struct ItemId { pub index: u64 }
 /// One file of the session. `group` is shared by byte-identical files; 0 means it is unique.
 pub struct Item {
     pub entry: FileEntry
-    pub in_downloads: bool
     pub group: u64 = 0
     pub state: State = .Undecided
 }
@@ -65,9 +64,23 @@ pub fn Session.belongs(session: Session, id: ItemId, pile: Pile) -> bool {
     let item = session.items.view_of()[id.index..id.index + 1]
     match pile {
         .Screenshots => item[0].entry.screenshot(),
-        .Downloads => item[0].in_downloads && !item[0].entry.screenshot(),
+        .Files => !item[0].entry.screenshot(),
         .Duplicates => item[0].group != 0,
     }
+}
+
+/// Marks again, in a fresh look at the disk, what was already marked. A file that is gone, or that
+/// has become the last copy, is not marked. Returns how many marks carried over.
+pub fn Session.carry_marks(mut session: Session, before: Session) -> u64 {
+    let carried: u64 = 0
+    for id in before.marked() {
+        for index in 0..session.items.len() {
+            if session.items[index].entry.path != before.items[id.index].entry.path { continue }
+            if !before.items[id.index].entry.unchanged(session.items[index].entry) { continue }
+            carried = carried + try { session.decide(ItemId { index }, .Trash)?; 1 } catch { LastCopy {} => 0 }
+        }
+    }
+    carried
 }
 
 /// The cards still to be decided, biggest first; duplicates stay next to their copies.

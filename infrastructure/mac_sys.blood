@@ -11,6 +11,9 @@ pub const SW_EVENT_REVIEW: i32 = 6
 pub const SW_EVENT_MOVE: i32 = 7
 pub const SW_EVENT_PUT_BACK: i32 = 8
 pub const SW_EVENT_HOME: i32 = 9
+pub const SW_EVENT_FOLDERS: i32 = 10
+pub const SW_EVENT_ADD_FOLDER: i32 = 11
+pub const SW_EVENT_REMOVE_FOLDER: i32 = 12
 
 pub extern service MacSys {
     fn list(folder: [u8], mut out: [u8]) -> u64 = "sw_list"
@@ -19,6 +22,7 @@ pub extern service MacSys {
     fn trash(path: [u8], mut out: [u8]) -> u64 = "sw_trash"
     fn restore(from: [u8], to: [u8]) -> i32 = "sw_restore"
     fn screenshot_folder(mut out: [u8]) -> u64 = "sw_screenshot_folder"
+    fn choose_folder(mut out: [u8]) -> u64 = "sw_choose_folder"
     fn app_init(testing: i32) = "sw_app_init"
     fn next_event() -> i32 = "sw_next_event"
     fn event_argument() -> u32 = "sw_event_argument"

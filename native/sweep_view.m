@@ -1,7 +1,13 @@
-// The desk: everything is drawn in drawRect, so what the tests photograph is what is on screen.
+// The glass window. Text and panels are drawn once per screen; the cards are layers that Core
+// Animation moves, so deciding never waits for a card to finish leaving.
 #import "sweep_shared.h"
 #import <QuartzCore/QuartzCore.h>
 #import <QuickLookThumbnailing/QuickLookThumbnailing.h>
+
+static const CGFloat SWWide = 1040, SWTall = 720;
+static const NSRect SWCardPlace = {{220, 84}, {600, 478}};
+static const NSRect SWPicturePlace = {{12, 12}, {576, 384}};
+static const CFTimeInterval SWLeave = 0.16, SWArrive = 0.12;
 
 static NSColor *SWRGB(uint32_t rgb, CGFloat alpha) {
     return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
@@ -9,303 +15,316 @@ static NSColor *SWRGB(uint32_t rgb, CGFloat alpha) {
                                 blue:(rgb & 255) / 255.0
                                alpha:alpha];
 }
+static NSColor *SWInk(void) { return SWRGB(0x1C1436, 1); }
+static NSColor *SWSoft(void) { return SWRGB(0x3E3460, 1); }
+static NSColor *SWRed(void) { return SWRGB(0xC01736, 1); }
+static NSColor *SWBlue(void) { return SWRGB(0x0F55BD, 1); }
 
-enum {
-    SWMat = 0x11766A,
-    SWInk = 0x10231F,
-    SWPaper = 0xFDFDFB,
-    SWYellow = 0xFFD23F,
-    SWRed = 0xEE4B3A,
-    SWBlue = 0x2563EB,
-    SWTape = 0xF2D98D,
-};
-
-static NSFont *SWHeavy(CGFloat size) {
-    return [NSFont fontWithName:@"AvenirNextCondensed-Heavy" size:size] ?: [NSFont boldSystemFontOfSize:size];
-}
-static NSFont *SWMono(CGFloat size) { return [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightMedium]; }
-
-// align: 0 left, 0.5 centre, 1 right, relative to x.
-static void SWText(NSString *text, CGFloat x, CGFloat y, CGFloat align, NSFont *font, NSColor *color) {
-    NSDictionary *style = @{NSFontAttributeName : font, NSForegroundColorAttributeName : color};
-    const NSSize size = [text sizeWithAttributes:style];
-    [text drawAtPoint:NSMakePoint(x - size.width * align, y) withAttributes:style];
-}
+static NSFont *SWFont(CGFloat size, NSFontWeight weight) { return [NSFont systemFontOfSize:size weight:weight]; }
 
 // One line that loses its middle when it does not fit.
 static void SWLine(NSString *text, NSRect box, NSFont *font, NSColor *color, NSTextAlignment alignment) {
     NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
     paragraph.lineBreakMode = NSLineBreakByTruncatingMiddle;
     paragraph.alignment = alignment;
-    [text drawInRect:box
-        withAttributes:@{
-            NSFontAttributeName : font,
-            NSForegroundColorAttributeName : color,
-            NSParagraphStyleAttributeName : paragraph
-        }];
+    [text drawInRect:box withAttributes:@{NSFontAttributeName : font, NSForegroundColorAttributeName : color, NSParagraphStyleAttributeName : paragraph}];
 }
 
-static void SWTurn(CGFloat x, CGFloat y, CGFloat degrees) {
-    NSAffineTransform *turn = [NSAffineTransform transform];
-    [turn translateXBy:x yBy:y];
-    [turn rotateByDegrees:degrees];
-    [turn translateXBy:-x yBy:-y];
-    [turn concat];
-}
-
-static void SWSheet(NSRect rect, NSColor *color, CGFloat lift) {
+static void SWPanel(NSRect rect, CGFloat radius) {
     [NSGraphicsContext saveGraphicsState];
     NSShadow *shadow = [NSShadow new];
-    shadow.shadowColor = SWRGB(0x000000, 0.28);
-    shadow.shadowBlurRadius = lift;
-    // Shadows are not flipped with the view.
-    shadow.shadowOffset = NSMakeSize(0, -lift * 0.45);
+    shadow.shadowColor = SWRGB(0x28195A, 0.22);
+    shadow.shadowBlurRadius = 30;
+    shadow.shadowOffset = NSMakeSize(0, -12);
     [shadow set];
-    [color setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:4 yRadius:4] fill];
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius];
+    [SWRGB(0xFFFFFF, 0.46) setFill];
+    [shape fill];
     [NSGraphicsContext restoreGraphicsState];
+    NSBezierPath *edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect, 0.5, 0.5) xRadius:radius yRadius:radius];
+    [SWRGB(0xFFFFFF, 0.75) setStroke];
+    [edge stroke];
 }
 
-static void SWTapeStrip(CGFloat x, CGFloat y, CGFloat width, CGFloat degrees) {
-    [NSGraphicsContext saveGraphicsState];
-    SWTurn(x, y, degrees);
-    [SWRGB(SWTape, 0.85) setFill];
-    NSRectFillUsingOperation(NSMakeRect(x - width / 2, y - 13, width, 26), NSCompositingOperationSourceOver);
-    [NSGraphicsContext restoreGraphicsState];
-}
+// --- A control: system glass where there is some, a translucent shape elsewhere.
 
-@interface SWButton : NSObject
-@property NSRect rect;
+@interface SWControl : NSButton
 @property int32_t event;
 @property uint32_t argument;
 @end
-@implementation SWButton
+@implementation SWControl
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 @end
+
+// --- A card
+
+@interface SWCard : NSObject
+@property CALayer *layer, *picture, *trash, *keep;
+@property NSString *path;
+@end
+@implementation SWCard
+@end
+
+// Core Animation's own truncation draws the dots in the wrong colour.
+static NSString *SWFit(NSString *text, NSFont *font, CGFloat width) {
+    NSDictionary *style = @{NSFontAttributeName : font};
+    NSString *fit = text;
+    for (NSUInteger keep = text.length; keep > 2 && [fit sizeWithAttributes:style].width > width; keep--) {
+        const NSUInteger head = [text rangeOfComposedCharacterSequenceAtIndex:keep / 2].location;
+        const NSUInteger tail = [text rangeOfComposedCharacterSequenceAtIndex:text.length - (keep - keep / 2)].location;
+        fit = [NSString stringWithFormat:@"%@…%@", [text substringToIndex:head], [text substringFromIndex:tail]];
+    }
+    return fit;
+}
+
+static CATextLayer *SWTextLayer(NSString *text, NSRect frame, NSFont *font, NSColor *color, CGFloat scale) {
+    CATextLayer *layer = [CATextLayer layer];
+    layer.string = [[NSAttributedString alloc] initWithString:SWFit(text, font, frame.size.width) attributes:@{NSFontAttributeName : font, NSForegroundColorAttributeName : color}];
+    layer.frame = frame;
+    layer.contentsScale = scale;
+    return layer;
+}
 
 @implementation SWView {
     SWScreen _screen;
     NSArray<NSString *> *_fields;
-    NSMutableArray<SWButton *> *_buttons;
+    NSMutableArray<NSView *> *_controls;
+    NSString *_layout;
     NSMutableDictionary<NSString *, NSImage *> *_pictures;
-    NSTimer *_timer;
-    // The top card: where it is relative to its place, and how fast it moves.
-    CGFloat _x, _y, _vx, _vy, _grabbedAt, _rise;
-    NSPoint _last;
+    NSMutableSet<NSString *> *_ready;
+    NSView *_stage;
+    CALayer *_table; // Holds the cards, measured from the top left like the view.
+    SWCard *_top, *_next;
+    CALayer *_back, *_preview;
+    CGFloat _x, _y;
+    NSPoint _grabbed, _last;
     NSTimeInterval _lastTime;
-    BOOL _dragging, _preview;
-    int _flying; // -1 to the Trash, 1 kept
-    NSString *_notice;
-    NSTimeInterval _noticeUntil, _shownAt;
+    CGFloat _speed;
+    BOOL _dragging;
+    int _leaving; // -1 to the Trash, 1 kept
+    NSView *_notice;
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
-    _buttons = [NSMutableArray array];
+    _controls = [NSMutableArray array];
     _pictures = [NSMutableDictionary dictionary];
+    _ready = [NSMutableSet set];
     _fields = @[];
+    self.wantsLayer = YES;
+    _stage = [[NSView alloc] initWithFrame:self.bounds];
+    _stage.layer = [CALayer layer];
+    _stage.wantsLayer = YES;
+    // AppKit sets the flip of a view's own layer, so the cards hang from one of ours.
+    _table = [CALayer layer];
+    _table.frame = self.bounds;
+    _table.geometryFlipped = YES;
+    [_stage.layer addSublayer:_table];
+    [self addSubview:_stage];
     return self;
 }
 
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
 - (BOOL)reduced { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+- (CGFloat)scale { return self.window.backingScaleFactor ?: 2; }
+
+// The stage only shows things; clicks go to the controls under it.
+- (NSView *)hitTest:(NSPoint)point {
+    const NSPoint at = [self convertPoint:point fromView:self.superview];
+    if (!_preview) {
+        for (NSView *control in _controls.reverseObjectEnumerator) {
+            if ([control isKindOfClass:SWControl.class] && NSPointInRect([self convertPoint:at toView:control], control.bounds)) return control;
+        }
+    }
+    return NSPointInRect(at, self.bounds) ? self : nil;
+}
+
+// --- Controls
+
+- (void)press:(SWControl *)control {
+    if (control.event == SW_EVENT_KEEP) [self fly:1];
+    else if (control.event == SW_EVENT_TRASH) [self fly:-1];
+    else SWEmit(control.event, control.argument);
+}
+
+- (SWControl *)control:(NSString *)title symbol:(NSString *)symbol rect:(NSRect)rect ink:(NSColor *)ink fill:(NSColor *)fill event:(int32_t)event argument:(uint32_t)argument {
+    SWControl *control = [[SWControl alloc] initWithFrame:NSMakeRect(0, 0, rect.size.width, rect.size.height)];
+    control.bordered = NO;
+    control.event = event;
+    control.argument = argument;
+    control.target = self;
+    control.action = @selector(press:);
+    control.refusesFirstResponder = YES;
+    const BOOL round = rect.size.width == rect.size.height;
+    const CGFloat size = round ? rect.size.width * 0.4 : 16;
+    if (symbol) {
+        NSImageSymbolConfiguration *look = [NSImageSymbolConfiguration configurationWithPointSize:size weight:NSFontWeightMedium];
+        control.image = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:title] imageWithSymbolConfiguration:look];
+        control.imagePosition = round ? NSImageOnly : NSImageLeading;
+        control.imageHugsTitle = YES;
+    }
+    control.accessibilityLabel = title;
+    control.title = @"";
+    if (!round) control.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{NSFontAttributeName : SWFont(16, NSFontWeightSemibold), NSForegroundColorAttributeName : ink}];
+    control.contentTintColor = ink;
+    control.toolTip = round ? title : nil;
+    const CGFloat radius = MIN(rect.size.height / 2, 28);
+
+    NSView *body;
+    if (@available(macOS 26.0, *)) {
+        if (!fill) {
+            NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:rect];
+            glass.cornerRadius = round ? rect.size.height / 2 : radius;
+            glass.contentView = control;
+            body = glass;
+        }
+    }
+    if (!body) {
+        body = [[NSView alloc] initWithFrame:rect];
+        body.wantsLayer = YES;
+        body.layer.cornerRadius = round ? rect.size.height / 2 : radius;
+        body.layer.backgroundColor = (fill ?: SWRGB(0xFFFFFF, 0.5)).CGColor;
+        if (!fill) {
+            body.layer.borderWidth = 1;
+            body.layer.borderColor = SWRGB(0xFFFFFF, 0.75).CGColor;
+        }
+        [body addSubview:control];
+    }
+    control.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [self addSubview:body positioned:NSWindowBelow relativeTo:_stage];
+    [_controls addObject:body];
+    [_controls addObject:control];
+    return control;
+}
+
+// A clickable area over something that is drawn.
+- (void)area:(NSRect)rect label:(NSString *)label event:(int32_t)event argument:(uint32_t)argument {
+    SWControl *control = [[SWControl alloc] initWithFrame:rect];
+    control.bordered = NO;
+    control.title = @"";
+    control.accessibilityLabel = label;
+    control.event = event;
+    control.argument = argument;
+    control.target = self;
+    control.action = @selector(press:);
+    control.refusesFirstResponder = YES;
+    [self addSubview:control positioned:NSWindowBelow relativeTo:_stage];
+    [_controls addObject:control];
+}
+
+// The controls stay as they are while only the words of a screen change.
+- (void)arrange:(NSString *)layout with:(void (^)(void))build {
+    if ([_layout isEqual:layout]) return;
+    _layout = layout;
+    for (NSView *control in _controls) [control removeFromSuperview];
+    [_controls removeAllObjects];
+    build();
+}
+
+// --- Screens
+
+- (NSUInteger)cards { return _screen == SWDeck && _fields.count >= 10 ? (_fields.count - 6) / 4 : 0; }
 
 - (void)show:(SWScreen)screen fields:(NSArray<NSString *> *)fields {
+    const int leaving = screen == SWDeck ? _leaving : 0;
+    _leaving = 0;
+    _dragging = NO;
     _screen = screen;
     _fields = [fields copy];
-    _shownAt = CACurrentMediaTime();
-    _flying = 0;
-    _dragging = NO;
-    _preview = NO;
-    _x = _y = _vx = _vy = 0;
-    _rise = 0;
+    [self closePreview];
+    [_notice removeFromSuperview];
     _notice = nil;
-    if (screen == SWDeck) {
-        const int enter = _fields[5].intValue;
-        if (!self.reduced) {
-            if (enter != 0) _x = enter * 760;
-            else _rise = 1;
-        }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (screen != SWDeck) {
+        _table.sublayers = nil;
+        _top = _next = nil;
+        _back = nil;
+    } else {
+        [self deal:leaving enter:_fields[5].intValue];
     }
-    [self animate];
+    [CATransaction commit];
+    switch (screen) {
+        case SWWelcome: [self arrangeWelcome]; break;
+        case SWScanning: [self arrange:@"scanning" with:^{}]; break;
+        case SWPiles: [self arrangePiles]; break;
+        case SWDeck: [self arrangeDeck]; break;
+        case SWSummary: [self arrangeSummary]; break;
+        case SWResult: [self arrangeResult]; break;
+    }
     self.needsDisplay = YES;
 }
 
-- (void)refuse:(NSString *)message {
-    _flying = 0;
-    _notice = [message copy];
-    _noticeUntil = CACurrentMediaTime() + 2.5;
-    if (self.reduced) _x = _y = 0;
-    else if (fabs(_x) < 1) _vx = -1400;
-    [self animate];
+- (void)arrangeWelcome {
+    NSArray<NSString *> *folders = _fields;
+    [self arrange:[@"welcome " stringByAppendingString:[folders componentsJoinedByString:@"\n"]] with:^{
+      for (NSUInteger i = 0; i < folders.count; i++) {
+          [self control:[@"Remove " stringByAppendingString:folders[i]] symbol:@"xmark" rect:NSMakeRect(734, 263 + i * 48, 30, 30) ink:SWSoft() fill:nil event:SW_EVENT_REMOVE_FOLDER argument:(uint32_t)i];
+      }
+      const CGFloat foot = 252 + MAX(folders.count, 1u) * 48 + 28;
+      [self control:@"Add folder…" symbol:@"plus" rect:NSMakeRect(260, foot, 160, 48) ink:SWInk() fill:nil event:SW_EVENT_ADD_FOLDER argument:0];
+      if (folders.count > 0) [self control:@"Start sorting" symbol:nil rect:NSMakeRect(600, foot, 180, 48) ink:NSColor.whiteColor fill:SWBlue() event:SW_EVENT_LOOK argument:0];
+    }];
 }
 
-// --- Motion
-
-- (void)animate {
-    if (_timer) return;
-    __weak SWView *view = self;
-    _timer = [NSTimer timerWithTimeInterval:1.0 / 60 repeats:YES block:^(NSTimer *timer) { [view tick]; }];
-    [NSRunLoop.currentRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+- (void)arrangePiles {
+    NSArray<NSString *> *fields = _fields;
+    [self arrange:[@"piles " stringByAppendingString:[fields componentsJoinedByString:@"\n"]] with:^{
+      NSArray<NSString *> *names = @[ @"Screenshots", @"Files", @"Duplicates" ];
+      for (int pile = 0; pile < 3; pile++) {
+          if (fields[pile * 3 + 2].intValue > 0) [self area:[self pile:pile] label:names[pile] event:SW_EVENT_PILE argument:(uint32_t)pile];
+      }
+      [self control:@"Folders" symbol:@"folder" rect:NSMakeRect(904, 16, 118, 40) ink:SWInk() fill:nil event:SW_EVENT_FOLDERS argument:0];
+      if (fields[10].intValue > 0) {
+          [self control:[NSString stringWithFormat:@"Review %@ to trash", fields[9]] symbol:nil rect:NSMakeRect(390, 580, 260, 52) ink:NSColor.whiteColor fill:SWRed() event:SW_EVENT_REVIEW argument:0];
+      }
+    }];
 }
 
-- (void)tick {
-    const CGFloat step = 1.0 / 60;
-    BOOL busy = _dragging;
-    if (_flying != 0) {
-        _vx += _flying * 5200 * step;
-        _x += _vx * step;
-        _y += _vy * step;
-        if (fabs(_x) > 640 || self.reduced) {
-            const int side = _flying;
-            _flying = 0;
-            SWEmit(side < 0 ? SW_EVENT_TRASH : SW_EVENT_KEEP, 0);
-        } else {
-            busy = YES;
-        }
-    } else if (!_dragging && (fabs(_x) > 0.3 || fabs(_y) > 0.3 || fabs(_vx) > 5 || fabs(_vy) > 5)) {
-        // A damped spring back to the deck.
-        _vx += (-240 * _x - 19 * _vx) * step;
-        _vy += (-240 * _y - 19 * _vy) * step;
-        _x += _vx * step;
-        _y += _vy * step;
-        busy = YES;
-    } else if (!_dragging) {
-        _x = _y = _vx = _vy = 0;
-    }
-    if (_rise > 0) {
-        _rise = MAX(0, _rise - step * 5);
-        busy = YES;
-    }
-    const NSTimeInterval now = CACurrentMediaTime();
-    if (_notice && now < _noticeUntil) busy = YES;
-    else _notice = nil;
-    if (_screen == SWResult && now - _shownAt < 3 && !self.reduced) busy = YES;
-    self.needsDisplay = YES;
-    if (!busy) {
-        [_timer invalidate];
-        _timer = nil;
+- (void)arrangeDeck {
+    const BOOL cards = [self cards] > 0, undo = _fields[4].intValue != 0;
+    const int marked = _fields[3].intValue;
+    NSString *freed = marked > 0 ? _fields[2] : @"";
+    [self arrange:[NSString stringWithFormat:@"deck %d %d %d", cards, undo, marked > 0] with:^{
+      [self control:@"Piles" symbol:@"chevron.left" rect:NSMakeRect(92, 16, 92, 40) ink:SWInk() fill:nil event:SW_EVENT_HOME argument:0];
+      if (marked > 0) [self control:freed symbol:@"trash" rect:NSMakeRect(872, 16, 150, 40) ink:SWInk() fill:nil event:SW_EVENT_REVIEW argument:0].tag = 1;
+      if (undo) [self control:@"Undo" symbol:@"arrow.uturn.backward" rect:NSMakeRect(494, 606, 52, 52) ink:SWInk() fill:nil event:SW_EVENT_UNDO argument:0];
+      if (cards) {
+          [self control:@"Trash" symbol:@"trash" rect:NSMakeRect(388, 592, 80, 80) ink:SWRed() fill:nil event:SW_EVENT_TRASH argument:0];
+          [self control:@"Keep" symbol:@"checkmark" rect:NSMakeRect(572, 592, 80, 80) ink:SWBlue() fill:nil event:SW_EVENT_KEEP argument:0];
+      } else if (marked > 0) {
+          [self control:@"Review and finish" symbol:nil rect:NSMakeRect(410, 392, 220, 52) ink:NSColor.whiteColor fill:SWRed() event:SW_EVENT_REVIEW argument:0];
+      } else {
+          [self control:@"Back to piles" symbol:nil rect:NSMakeRect(425, 392, 190, 52) ink:NSColor.whiteColor fill:SWBlue() event:SW_EVENT_HOME argument:0];
+      }
+    }];
+    for (NSView *control in _controls) {
+        if (control.tag != 1 || ![control isKindOfClass:SWControl.class]) continue;
+        ((SWControl *)control).attributedTitle = [[NSAttributedString alloc] initWithString:freed attributes:@{NSFontAttributeName : SWFont(16, NSFontWeightSemibold), NSForegroundColorAttributeName : SWInk()}];
     }
 }
 
-- (void)fly:(int)side {
-    if (_screen != SWDeck || _flying != 0 || _fields.count < 10) return;
-    _flying = side;
-    _preview = NO;
-    if (fabs(_vx) < 900) _vx = side * 900;
-    [self animate];
+- (void)arrangeSummary {
+    const NSUInteger rows = (_fields.count - 2) / 2;
+    [self arrange:[NSString stringWithFormat:@"summary %lu", rows] with:^{
+      const CGFloat foot = NSMaxY([self summaryPanel]) + 26;
+      [self control:@"Keep sorting" symbol:nil rect:NSMakeRect(rows > 0 ? 340 : 440, foot, 160, 52) ink:SWInk() fill:nil event:SW_EVENT_HOME argument:0];
+      if (rows > 0) [self control:@"Move to Trash" symbol:nil rect:NSMakeRect(516, foot, 184, 52) ink:NSColor.whiteColor fill:SWRed() event:SW_EVENT_MOVE argument:0];
+    }];
 }
 
-// --- Input
-
-- (NSPoint)point:(NSEvent *)event { return [self convertPoint:event.locationInWindow fromView:nil]; }
-
-- (void)mouseDown:(NSEvent *)event {
-    const NSPoint at = [self point:event];
-    if (_preview) {
-        _preview = NO;
-        self.needsDisplay = YES;
-        return;
-    }
-    for (SWButton *button in _buttons) {
-        if (NSPointInRect(at, button.rect)) {
-            if (button.event == SW_EVENT_KEEP) [self fly:1];
-            else if (button.event == SW_EVENT_TRASH) [self fly:-1];
-            else SWEmit(button.event, button.argument);
-            return;
-        }
-    }
-    if (_screen == SWDeck && _flying == 0 && NSPointInRect(at, NSOffsetRect([self cardRect], _x, _y))) {
-        _dragging = YES;
-        _last = at;
-        _lastTime = event.timestamp;
-        _grabbedAt = at.y - NSMidY([self cardRect]);
-        _vx = _vy = 0;
-        [self animate];
-    }
+- (void)arrangeResult {
+    const BOOL back = _fields[4].intValue != 0;
+    [self arrange:back ? @"result back" : @"result" with:^{
+      if (back) [self control:@"Put back" symbol:@"arrow.uturn.backward" rect:NSMakeRect(366, 440, 146, 52) ink:SWInk() fill:nil event:SW_EVENT_PUT_BACK argument:0];
+      [self control:@"Done" symbol:nil rect:NSMakeRect(back ? 528 : 447, 440, 146, 52) ink:NSColor.whiteColor fill:SWBlue() event:SW_EVENT_HOME argument:0];
+    }];
 }
 
-- (void)mouseDragged:(NSEvent *)event {
-    if (!_dragging) return;
-    const NSPoint at = [self point:event];
-    const CGFloat dx = at.x - _last.x, dy = at.y - _last.y;
-    const NSTimeInterval elapsed = MAX(event.timestamp - _lastTime, 1.0 / 120);
-    _x += dx;
-    _y += dy;
-    _vx = dx / elapsed * 0.7 + _vx * 0.3;
-    _vy = dy / elapsed * 0.7 + _vy * 0.3;
-    _last = at;
-    _lastTime = event.timestamp;
-    self.needsDisplay = YES;
-}
-
-- (void)mouseUp:(NSEvent *)event {
-    if (!_dragging) return;
-    _dragging = NO;
-    // A pointer that stopped before letting go has not flicked anything.
-    if (event.timestamp - _lastTime > 0.08) _vx = _vy = 0;
-    const BOOL flicked = fabs(_vx) > 900 && _x * _vx > 0 && fabs(_x) > 40;
-    if (fabs(_x) > 170 || flicked) [self fly:_x > 0 ? 1 : -1];
-    else if (self.reduced) _x = _y = 0;
-    [self animate];
-}
-
-- (void)keyDown:(NSEvent *)event {
-    switch (event.keyCode) {
-        case 123: [self fly:-1]; break;
-        case 124: [self fly:1]; break;
-        case 49:
-            if (_screen == SWDeck && _fields.count >= 10) {
-                _preview = !_preview;
-                self.needsDisplay = YES;
-            }
-            break;
-        case 53:
-            _preview = NO;
-            self.needsDisplay = YES;
-            break;
-        case 36:
-            if (_screen == SWWelcome) SWEmit(SW_EVENT_LOOK, 0);
-            break;
-        default: [super keyDown:event];
-    }
-}
-
-// --- Drawing
-
-- (void)button:(NSString *)title rect:(NSRect)rect color:(uint32_t)color ink:(uint32_t)ink event:(int32_t)event {
-    SWSheet(rect, SWRGB(color, 1), 8);
-    SWText(title, NSMidX(rect), NSMidY(rect) - 15, 0.5, SWHeavy(22), SWRGB(ink, 1));
-    [self hit:rect event:event argument:0];
-}
-
-- (void)hit:(NSRect)rect event:(int32_t)event argument:(uint32_t)argument {
-    SWButton *button = [SWButton new];
-    button.rect = rect;
-    button.event = event;
-    button.argument = argument;
-    [_buttons addObject:button];
-}
-
-// A self-healing cutting mat, with its grid and rulers.
-- (void)drawMat {
-    [SWRGB(SWMat, 1) setFill];
-    NSRectFill(self.bounds);
-    for (int x = 40; x < 960; x += 40) {
-        [SWRGB(0xFFFFFF, x % 200 == 0 ? 0.16 : 0.07) setFill];
-        NSRectFillUsingOperation(NSMakeRect(x, 36, 1, 664), NSCompositingOperationSourceOver);
-    }
-    for (int y = 36; y < 700; y += 40) {
-        [SWRGB(0xFFFFFF, (y - 36) % 200 == 0 ? 0.16 : 0.07) setFill];
-        NSRectFillUsingOperation(NSMakeRect(40, y, 920, 1), NSCompositingOperationSourceOver);
-    }
-    [SWRGB(SWYellow, 0.7) setFill];
-    for (int x = 80; x < 960; x += 8) NSRectFillUsingOperation(NSMakeRect(x, 688, 1, x % 40 == 0 ? 12 : 6), NSCompositingOperationSourceOver);
-    for (int x = 120; x < 940; x += 80) SWText([NSString stringWithFormat:@"%d", x / 40 - 2], x, 670, 0.5, SWMono(9), SWRGB(SWYellow, 0.7));
-}
-
-- (NSRect)cardRect { return NSMakeRect(280, 106, 400, 500); }
+// --- Cards
 
 - (NSImage *)picture:(NSString *)path {
     NSImage *picture = _pictures[path];
@@ -313,8 +332,8 @@ static void SWTapeStrip(CGFloat x, CGFloat y, CGFloat width, CGFloat degrees) {
     _pictures[path] = [NSWorkspace.sharedWorkspace iconForFile:path];
     QLThumbnailGenerationRequest *request =
         [[QLThumbnailGenerationRequest alloc] initWithFileAtURL:[NSURL fileURLWithPath:path]
-                                                           size:CGSizeMake(720, 560)
-                                                          scale:1
+                                                           size:CGSizeMake(SWPicturePlace.size.width, SWPicturePlace.size.height)
+                                                          scale:[self scale]
                                             representationTypes:QLThumbnailGenerationRequestRepresentationTypeThumbnail];
     __weak SWView *view = self;
     [QLThumbnailGenerator.sharedGenerator generateBestRepresentationForRequest:request completionHandler:^(QLThumbnailRepresentation *thumbnail, NSError *error) {
@@ -326,280 +345,408 @@ static void SWTapeStrip(CGFloat x, CGFloat y, CGFloat width, CGFloat degrees) {
 }
 
 - (void)keep:(NSImage *)image for:(NSString *)path {
+    if (!_pictures[path]) return; // The deck has moved on.
     _pictures[path] = image;
-    self.needsDisplay = YES;
+    [_ready addObject:path];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if ([_top.path isEqual:path]) [self fill:_top.picture with:path];
+    if ([_next.path isEqual:path]) [self fill:_next.picture with:path];
+    [CATransaction commit];
 }
 
-- (void)drawPicture:(NSString *)path in:(NSRect)box {
+// Pictures close to the frame's shape fill it; the rest show whole, so nothing is judged cropped.
+- (void)fill:(CALayer *)layer with:(NSString *)path {
     NSImage *image = [self picture:path];
+    const BOOL ready = [_ready containsObject:path];
     const NSSize size = image.size;
-    if (size.width <= 0 || size.height <= 0) return;
-    const CGFloat scale = MIN(box.size.width / size.width, box.size.height / size.height);
-    const NSRect fit = NSMakeRect(NSMidX(box) - size.width * scale / 2, NSMidY(box) - size.height * scale / 2,
-                                  size.width * scale, size.height * scale);
-    [image drawInRect:fit fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+    const CGFloat shape = size.height > 0 ? size.width / size.height : 1, frame = layer.bounds.size.width / layer.bounds.size.height;
+    layer.contents = [image layerContentsForContentsScale:[self scale]];
+    layer.contentsScale = [self scale];
+    layer.contentsGravity = !ready ? kCAGravityCenter : fabs(shape / frame - 1) < 0.15 ? kCAGravityResizeAspectFill : kCAGravityResizeAspect;
+    if (!ready) {
+        image = [image copy];
+        image.size = NSMakeSize(200, 200);
+        layer.contents = [image layerContentsForContentsScale:[self scale]];
+    }
 }
 
-- (void)drawCard:(NSUInteger)index {
+- (CALayer *)sheet:(NSRect)place radius:(CGFloat)radius alpha:(CGFloat)alpha {
+    CALayer *sheet = [CALayer layer];
+    sheet.frame = place;
+    sheet.cornerRadius = radius;
+    sheet.cornerCurve = kCACornerCurveContinuous;
+    sheet.backgroundColor = SWRGB(0xFFFFFF, alpha).CGColor;
+    sheet.borderWidth = 1;
+    sheet.borderColor = SWRGB(0xFFFFFF, 0.85).CGColor;
+    return sheet;
+}
+
+- (CALayer *)badge:(NSString *)word x:(CGFloat)x color:(NSColor *)color {
+    CALayer *badge = [CALayer layer];
+    badge.frame = NSMakeRect(x, 30, 84, 40);
+    badge.cornerRadius = 20;
+    badge.backgroundColor = color.CGColor;
+    badge.opacity = 0;
+    CATextLayer *text = SWTextLayer(word, NSMakeRect(0, 9, 84, 24), SWFont(17, NSFontWeightBold), NSColor.whiteColor, [self scale]);
+    text.alignmentMode = kCAAlignmentCenter;
+    [badge addSublayer:text];
+    return badge;
+}
+
+- (SWCard *)card:(NSUInteger)index {
     const NSUInteger base = 6 + index * 4;
-    const NSRect card = [self cardRect];
-    SWSheet(card, SWRGB(SWPaper, 1), index == 0 ? (_dragging ? 34 : 18) : 8);
-    const NSRect window = NSMakeRect(card.origin.x + 18, card.origin.y + 28, 364, 370);
-    [SWRGB(0xE7ECEA, 1) setFill];
-    NSRectFill(window);
-    [self drawPicture:_fields[base + 1] in:NSInsetRect(window, 8, 8)];
-    SWLine(_fields[base], NSMakeRect(card.origin.x + 18, card.origin.y + 408, 364, 36), SWHeavy(26), SWRGB(SWInk, 1), NSTextAlignmentCenter);
-    SWText(_fields[base + 2], NSMidX(card), card.origin.y + 446, 0.5, SWMono(13), SWRGB(SWInk, 0.65));
-    if (_fields[base + 3].length > 0) {
-        const NSRect tag = NSMakeRect(NSMidX(card) - 60, card.origin.y + 470, 120, 22);
-        [SWRGB(SWYellow, 1) setFill];
-        NSRectFill(tag);
-        SWText(_fields[base + 3], NSMidX(card), tag.origin.y + 3, 0.5, SWMono(12), SWRGB(SWInk, 1));
-    }
-    SWTapeStrip(NSMidX(card), card.origin.y + 6, 130, index % 2 ? 3 : -2.5);
+    SWCard *card = [SWCard new];
+    card.path = _fields[base + 1];
+    card.layer = [self sheet:SWCardPlace radius:32 alpha:0.7];
+    card.layer.shadowColor = SWRGB(0x28195A, 1).CGColor;
+    card.layer.shadowOpacity = 0.3;
+    card.layer.shadowRadius = 30;
+    card.layer.shadowOffset = CGSizeMake(0, 22);
+    CGPathRef outline = CGPathCreateWithRoundedRect(CGRectMake(0, 0, SWCardPlace.size.width, SWCardPlace.size.height), 32, 32, NULL);
+    card.layer.shadowPath = outline;
+    CGPathRelease(outline);
+    card.picture = [CALayer layer];
+    card.picture.frame = SWPicturePlace;
+    card.picture.cornerRadius = 22;
+    card.picture.cornerCurve = kCACornerCurveContinuous;
+    card.picture.masksToBounds = YES;
+    card.picture.backgroundColor = SWRGB(0xE9E7F1, 1).CGColor;
+    [self fill:card.picture with:card.path];
+    [card.layer addSublayer:card.picture];
+    NSArray<NSString *> *detail = [_fields[base + 2] componentsSeparatedByString:@" · "];
+    NSString *second = detail.count > 1 ? detail[1] : @"";
+    if (_fields[base + 3].length > 0) second = [NSString stringWithFormat:@"%@, %@", _fields[base + 3], second];
+    CATextLayer *size = SWTextLayer(detail[0], NSMakeRect(440, 410, 136, 28), SWFont(20, NSFontWeightSemibold), SWInk(), [self scale]);
+    size.alignmentMode = kCAAlignmentRight;
+    [card.layer addSublayer:SWTextLayer(_fields[base], NSMakeRect(24, 410, 410, 28), SWFont(20, NSFontWeightBold), SWInk(), [self scale])];
+    [card.layer addSublayer:SWTextLayer(second, NSMakeRect(24, 438, 500, 22), SWFont(15, NSFontWeightRegular), SWSoft(), [self scale])];
+    [card.layer addSublayer:size];
+    card.keep = [self badge:@"Keep" x:28 color:SWBlue()];
+    card.trash = [self badge:@"Trash" x:488 color:SWRed()];
+    [card.layer addSublayer:card.keep];
+    [card.layer addSublayer:card.trash];
+    return card;
 }
 
-- (void)stamp:(NSString *)word color:(uint32_t)color x:(CGFloat)x degrees:(CGFloat)degrees strength:(CGFloat)strength {
-    if (strength <= 0.02) return;
-    const NSRect card = [self cardRect];
-    const CGFloat y = card.origin.y + 90;
-    [NSGraphicsContext saveGraphicsState];
-    SWTurn(x, y, degrees);
-    const CGFloat grow = 1 + (1 - strength) * 0.5;
-    const NSRect box = NSMakeRect(x - 92 * grow, y - 40 * grow, 184 * grow, 80 * grow);
-    [SWRGB(SWPaper, 0.9 * strength) setFill];
-    NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:box xRadius:10 yRadius:10];
-    [ring fill];
-    [SWRGB(color, strength) setStroke];
-    ring.lineWidth = 7;
-    [ring stroke];
-    SWText(word, x, y - 38 * grow, 0.5, SWHeavy(54 * grow), SWRGB(color, strength));
-    [NSGraphicsContext restoreGraphicsState];
+static CATransform3D SWMoved(CGFloat x, CGFloat y) {
+    return CATransform3DRotate(CATransform3DMakeTranslation(x, y, 0), x / 45 * M_PI / 180, 0, 0, 1);
 }
 
-// The wastebasket fills with balls of paper as files are marked.
-- (void)drawBasket:(int)marked {
-    const CGFloat lean = MAX(0, MIN(1, -_x / 170));
-    [NSGraphicsContext saveGraphicsState];
-    SWTurn(130, 450, -6 * lean);
-    for (int i = 0; i < MIN(marked, 14); i++) {
-        const CGFloat x = 90 + (i * 37) % 76, y = 396 - (i / 4) * 17 + (i * 13) % 9;
-        NSBezierPath *ball = [NSBezierPath bezierPath];
-        for (int corner = 0; corner < 9; corner++) {
-            const CGFloat turn = corner * M_PI * 2 / 9, reach = 17 - (corner * 7 + i * 3) % 6;
-            const NSPoint at = NSMakePoint(x + 13 + cos(turn) * reach, y + 14 + sin(turn) * reach);
-            corner == 0 ? [ball moveToPoint:at] : [ball lineToPoint:at];
-        }
-        [ball closePath];
-        [SWRGB(i % 3 == 2 ? SWYellow : SWPaper, 1) setFill];
-        [ball fill];
-        [SWRGB(SWInk, 0.25) setStroke];
-        [ball moveToPoint:NSMakePoint(x + 4, y + 10 + i % 7)];
-        [ball lineToPoint:NSMakePoint(x + 17, y + 18 - i % 5)];
-        [ball stroke];
-    }
-    NSBezierPath *wire = [NSBezierPath bezierPath];
-    for (int i = 0; i <= 8; i++) {
-        [wire moveToPoint:NSMakePoint(72 + i * 14.5, 410)];
-        [wire lineToPoint:NSMakePoint(90 + i * 10, 540)];
-    }
-    for (int i = 0; i <= 3; i++) {
-        [wire moveToPoint:NSMakePoint(72 + i * 6, 410 + i * 43)];
-        [wire lineToPoint:NSMakePoint(188 - i * 6, 410 + i * 43)];
-    }
-    wire.lineWidth = 2.5 + lean * 2;
-    [SWRGB(lean > 0.95 ? SWRed : 0xDCE8E5, 1) setStroke];
-    [wire stroke];
-    [NSGraphicsContext restoreGraphicsState];
-    SWText(@"← TRASH", 130, 556, 0.5, SWHeavy(30), SWRGB(SWPaper, 0.6 + 0.4 * lean));
-    [self hit:NSMakeRect(60, 390, 140, 210) event:SW_EVENT_TRASH argument:0];
+- (void)move:(CALayer *)layer from:(CATransform3D)from to:(CATransform3D)to in:(CFTimeInterval)time curve:(CAMediaTimingFunctionName)curve {
+    CABasicAnimation *motion = [CABasicAnimation animationWithKeyPath:@"transform"];
+    motion.fromValue = [NSValue valueWithCATransform3D:from];
+    motion.toValue = [NSValue valueWithCATransform3D:to];
+    motion.duration = time;
+    motion.timingFunction = [CAMediaTimingFunction functionWithName:curve];
+    [layer addAnimation:motion forKey:@"move"];
 }
 
-- (void)drawTray {
-    const CGFloat lean = MAX(0, MIN(1, _x / 170));
-    for (int i = 3; i >= 0; i--) SWSheet(NSMakeRect(774 + i * 2, 470 - i * 9 - lean * i * 3, 112, 40), SWRGB(SWPaper, 1), 4);
-    SWSheet(NSMakeRect(760, 490, 140, 50), SWRGB(lean > 0.95 ? SWBlue : 0xC98B52, 1), 10);
-    SWText(@"KEEP →", 830, 556, 0.5, SWHeavy(30), SWRGB(SWPaper, 0.6 + 0.4 * lean));
-    [self hit:NSMakeRect(760, 420, 140, 180) event:SW_EVENT_KEEP argument:0];
+// The decided card leaves on its own while the next one is already on top.
+- (void)deal:(int)leaving enter:(int)enter {
+    SWCard *gone = _top;
+    [_next.layer removeFromSuperlayer];
+    [_back removeFromSuperlayer];
+    _back = nil;
+    if (leaving == 0 || self.reduced) {
+        [gone.layer removeFromSuperlayer];
+    } else {
+        const CATransform3D away = SWMoved(leaving * 1000, _y);
+        CALayer *layer = gone.layer;
+        layer.backgroundColor = SWRGB(0xFFFFFF, 0.97).CGColor;
+        (leaving < 0 ? gone.trash : gone.keep).opacity = 1;
+        [CATransaction setCompletionBlock:^{ [layer removeFromSuperlayer]; }];
+        [self move:layer from:SWMoved(_x, _y) to:away in:SWLeave curve:kCAMediaTimingFunctionEaseIn];
+        layer.transform = away;
+    }
+    _x = _y = 0;
+    const NSUInteger cards = [self cards];
+    _top = cards > 0 ? [self card:0] : nil;
+    _next = cards > 1 ? [self card:1] : nil;
+    NSMutableSet<NSString *> *near = [NSMutableSet set];
+    for (NSUInteger i = 0; i < cards; i++) {
+        [near addObject:_fields[7 + i * 4]];
+        [self picture:_fields[7 + i * 4]];
+    }
+    for (NSString *path in _pictures.allKeys) {
+        if ([near containsObject:path]) continue;
+        [_pictures removeObjectForKey:path];
+        [_ready removeObject:path];
+    }
+    if (_next) {
+        _next.layer.opacity = 0;
+        [_table insertSublayer:_next.layer atIndex:0];
+        _back = [self sheet:NSMakeRect(250, 66, 540, 440) radius:30 alpha:0.3];
+        [_table insertSublayer:_back atIndex:0];
+    }
+    if (!_top) return;
+    [_table insertSublayer:_top.layer above:_next.layer];
+    if (!_next) [_table insertSublayer:_top.layer atIndex:0];
+    if (self.reduced) return;
+    if (enter != 0) [self move:_top.layer from:SWMoved(enter * 1000, 0) to:CATransform3DIdentity in:SWLeave curve:kCAMediaTimingFunctionEaseOut];
+    else if (leaving != 0) [self move:_top.layer from:CATransform3DMakeScale(0.96, 0.96, 1) to:CATransform3DIdentity in:SWArrive curve:kCAMediaTimingFunctionEaseOut];
 }
 
-- (void)stickyNote:(NSString *)size count:(NSString *)count {
-    [NSGraphicsContext saveGraphicsState];
-    SWTurn(830, 130, 3);
-    SWSheet(NSMakeRect(752, 70, 160, 124), SWRGB(SWYellow, 1), 10);
-    SWText(@"MARKED", 832, 82, 0.5, SWHeavy(17), SWRGB(SWInk, 0.65));
-    SWText(size, 832, 102, 0.5, SWHeavy(40), SWRGB(SWInk, 1));
-    SWText([count isEqual:@"1"] ? @"1 file" : [count stringByAppendingString:@" files"], 832, 160, 0.5, SWMono(12), SWRGB(SWInk, 0.7));
-    [NSGraphicsContext restoreGraphicsState];
-    if (count.intValue > 0) {
-        [self button:@"REVIEW & FINISH" rect:NSMakeRect(752, 216, 160, 44) color:SWPaper ink:SWInk event:SW_EVENT_REVIEW];
+- (void)place {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [_top.layer removeAnimationForKey:@"move"];
+    _top.layer.transform = SWMoved(_x, _y);
+    _top.trash.opacity = MAX(0, MIN(1, -_x / 120));
+    _top.keep.opacity = MAX(0, MIN(1, _x / 120));
+    // What comes next shows through only once the top card is out of the way.
+    const CGFloat away = MIN(1, hypot(_x, _y) / 60);
+    _next.layer.opacity = away;
+    _top.layer.backgroundColor = SWRGB(0xFFFFFF, 0.7 + 0.27 * away).CGColor;
+    [CATransaction commit];
+}
+
+- (void)settle {
+    const CATransform3D from = SWMoved(_x, _y);
+    _x = _y = 0;
+    [self place];
+    if (self.reduced) return;
+    CASpringAnimation *spring = [CASpringAnimation animationWithKeyPath:@"transform"];
+    spring.fromValue = [NSValue valueWithCATransform3D:from];
+    spring.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+    spring.stiffness = 900;
+    spring.damping = 48;
+    spring.duration = 0.3;
+    [_top.layer addAnimation:spring forKey:@"move"];
+}
+
+- (void)fly:(int)side {
+    if (_screen != SWDeck || [self cards] == 0 || _preview) return;
+    _leaving = side;
+    SWEmit(side < 0 ? SW_EVENT_TRASH : SW_EVENT_KEEP, 0);
+}
+
+- (void)refuse:(NSString *)message {
+    if (_leaving != 0 && fabs(_x) < 1) _x = _leaving * 40;
+    _leaving = 0;
+    if (_top) [self settle];
+    [_notice removeFromSuperview];
+    const CGFloat width = [message sizeWithAttributes:@{NSFontAttributeName : SWFont(16, NSFontWeightSemibold)}].width + 48;
+    NSTextField *words = [NSTextField labelWithString:message];
+    words.font = SWFont(16, NSFontWeightSemibold);
+    words.textColor = NSColor.whiteColor;
+    words.alignment = NSTextAlignmentCenter;
+    words.frame = NSMakeRect(0, 12, width, 22);
+    NSView *notice = [[NSView alloc] initWithFrame:NSMakeRect((SWWide - width) / 2, 16, width, 44)];
+    notice.wantsLayer = YES;
+    notice.layer.backgroundColor = SWRed().CGColor;
+    notice.layer.cornerRadius = 22;
+    [notice addSubview:words];
+    [self addSubview:notice];
+    _notice = notice;
+    __weak NSView *shown = notice;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [shown removeFromSuperview]; });
+}
+
+- (void)closePreview {
+    [_preview removeFromSuperlayer];
+    _preview = nil;
+}
+
+- (void)togglePreview {
+    if (_preview) {
+        [self closePreview];
+        return;
     }
+    if (!_top) return;
+    _preview = [CALayer layer];
+    _preview.frame = self.bounds;
+    _preview.backgroundColor = SWRGB(0x140E28, 0.9).CGColor;
+    CALayer *picture = [CALayer layer];
+    picture.frame = NSMakeRect(40, 50, SWWide - 80, SWTall - 120);
+    [self fill:picture with:_top.path];
+    if (picture.contentsGravity != kCAGravityCenter) picture.contentsGravity = kCAGravityResizeAspect;
+    CATextLayer *name = SWTextLayer(_fields[6], NSMakeRect(80, SWTall - 52, SWWide - 160, 26), SWFont(17, NSFontWeightSemibold), NSColor.whiteColor, [self scale]);
+    name.alignmentMode = kCAAlignmentCenter;
+    [_preview addSublayer:picture];
+    [_preview addSublayer:name];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [_table addSublayer:_preview];
+    [CATransaction commit];
+}
+
+// --- Input
+
+- (NSPoint)point:(NSEvent *)event { return [self convertPoint:event.locationInWindow fromView:nil]; }
+
+- (void)mouseDown:(NSEvent *)event {
+    if (_preview) {
+        [self closePreview];
+        return;
+    }
+    const NSPoint at = [self point:event];
+    if (!_top || !NSPointInRect(at, SWCardPlace)) {
+        // Any empty part of the glass moves the window.
+        if (at.y < 72) [self.window performWindowDragWithEvent:event];
+        return;
+    }
+    _dragging = YES;
+    _grabbed = _last = at;
+    _lastTime = event.timestamp;
+    _speed = 0;
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (!_dragging) return;
+    const NSPoint at = [self point:event];
+    _x = at.x - _grabbed.x;
+    _y = at.y - _grabbed.y;
+    _speed = (at.x - _last.x) / MAX(event.timestamp - _lastTime, 1.0 / 120) * 0.7 + _speed * 0.3;
+    _last = at;
+    _lastTime = event.timestamp;
+    [self place];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    if (!_dragging) return;
+    _dragging = NO;
+    // A pointer that stopped before letting go has not flicked anything.
+    if (event.timestamp - _lastTime > 0.08) _speed = 0;
+    const BOOL flicked = fabs(_speed) > 700 && _x * _speed > 0 && fabs(_x) > 24;
+    if (fabs(_x) > 130 || flicked) [self fly:_x > 0 ? 1 : -1];
+    else [self settle];
+}
+
+- (void)keyDown:(NSEvent *)event {
+    switch (event.keyCode) {
+        // One press, one file: holding the key down must not sweep a whole folder.
+        case 123: if (!event.isARepeat) [self fly:-1]; break;
+        case 124: if (!event.isARepeat) [self fly:1]; break;
+        case 49: if (!event.isARepeat) [self togglePreview]; break;
+        case 53: [self closePreview]; break;
+        case 36: if (_screen == SWWelcome && _fields.count > 0) SWEmit(SW_EVENT_LOOK, 0); break;
+        default: [super keyDown:event];
+    }
+}
+
+// --- Drawing
+
+- (void)middle:(NSString *)text y:(CGFloat)y size:(CGFloat)size weight:(NSFontWeight)weight color:(NSColor *)color {
+    SWLine(text, NSMakeRect(60, y, SWWide - 120, size * 1.4), SWFont(size, weight), color, NSTextAlignmentCenter);
 }
 
 - (void)drawWelcome {
-    // Scraps of a messy desk around the edges.
-    const CGFloat scraps[][4] = {{40, 90, 130, -14}, {770, 60, 150, 11}, {48, 430, 120, 9},
-                                 {800, 430, 120, -8}, {100, 590, 100, -4}, {760, 600, 100, 15}};
-    for (int i = 0; i < 6; i++) {
-        [NSGraphicsContext saveGraphicsState];
-        SWTurn(scraps[i][0] + 60, scraps[i][1] + 70, scraps[i][3]);
-        const NSRect sheet = NSMakeRect(scraps[i][0], scraps[i][1], scraps[i][2], scraps[i][2] * 1.2);
-        SWSheet(sheet, SWRGB(i % 3 == 1 ? SWYellow : SWPaper, 1), 12);
-        [SWRGB(i % 2 ? SWBlue : SWRed, 0.35) setFill];
-        for (int line = 0; line < 4; line++) NSRectFillUsingOperation(NSMakeRect(sheet.origin.x + 14, sheet.origin.y + 26 + line * 18, sheet.size.width - 28 - line * 9, 6), NSCompositingOperationSourceOver);
-        [NSGraphicsContext restoreGraphicsState];
-    }
-    SWText(@"SWEEP", 480, 74, 0.5, SWHeavy(30), SWRGB(SWYellow, 1));
-    SWText(@"YOUR MAC", 480, 130, 0.5, SWHeavy(104), SWRGB(SWPaper, 1));
-    SWText(@"IS A MESS.", 480, 232, 0.5, SWHeavy(104), SWRGB(SWPaper, 1));
-    SWText(@"Swipe left to trash. Swipe right to keep.", 480, 360, 0.5, SWHeavy(24), SWRGB(SWPaper, 0.85));
-    [self button:@"LOOK AT MY FOLDERS" rect:NSMakeRect(340, 414, 280, 64) color:SWYellow ink:SWInk event:SW_EVENT_LOOK];
-    SWText(@"Sweep will look at:", 480, 500, 0.5, SWMono(12), SWRGB(SWPaper, 0.75));
+    [self middle:@"Which folders are a mess?" y:120 size:42 weight:NSFontWeightBold color:SWInk()];
+    [self middle:@"Left to trash, right to keep. Nothing moves until you say so." y:186 size:17 weight:NSFontWeightRegular color:SWSoft()];
+    SWPanel(NSMakeRect(260, 252, 520, MAX(_fields.count, 1u) * 48 + 6), 22);
+    if (_fields.count == 0) SWLine(@"No folders yet", NSMakeRect(280, 268, 480, 22), SWFont(16, NSFontWeightRegular), SWSoft(), NSTextAlignmentCenter);
     for (NSUInteger i = 0; i < _fields.count; i++) {
-        SWLine(_fields[i], NSMakeRect(270, 520 + i * 19, 420, 18), SWMono(12), SWRGB(SWPaper, 1), NSTextAlignmentCenter);
+        const CGFloat y = 255 + i * 48;
+        NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:_fields[i].stringByExpandingTildeInPath];
+        [icon drawInRect:NSMakeRect(276, y + 8, 32, 32) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+        SWLine(_fields[i], NSMakeRect(320, y + 13, 400, 22), SWFont(16, NSFontWeightMedium), SWInk(), NSTextAlignmentLeft);
     }
-    SWText(@"Nothing is deleted. Files only move to the Trash, when you say so.", 480, 630, 0.5, SWMono(11), SWRGB(SWPaper, 0.65));
 }
 
+- (NSRect)pile:(int)pile { return NSMakeRect(110 + pile * 280, 236, 260, 290); }
+
 - (void)drawPiles {
-    SWText(@"PICK A PILE", 480, 70, 0.5, SWHeavy(72), SWRGB(SWPaper, 1));
-    SWText(@"Biggest files come first.", 480, 164, 0.5, SWHeavy(22), SWRGB(SWYellow, 1));
-    NSArray<NSString *> *names = @[ @"SCREENSHOTS", @"DOWNLOADS", @"DUPLICATES" ];
-    const uint32_t accents[] = {SWBlue, SWRed, 0x8A5A2B};
+    [self middle:@"Pick a pile" y:104 size:42 weight:NSFontWeightBold color:SWInk()];
+    [self middle:@"The biggest files come first." y:168 size:17 weight:NSFontWeightRegular color:SWSoft()];
+    NSArray<NSString *> *names = @[ @"Screenshots", @"Files", @"Duplicates" ], *symbols = @[ @"camera.viewfinder", @"doc", @"square.on.square" ];
     for (int pile = 0; pile < 3; pile++) {
-        const CGFloat x = 100 + pile * 270;
-        const int count = _fields[pile * 3 + 2].intValue;
-        const CGFloat fade = count > 0 ? 1 : 0.45;
-        for (int i = MIN(count, 6); i >= 1; i--) {
-            [NSGraphicsContext saveGraphicsState];
-            SWTurn(x + 110, 380, ((i * 47 + pile * 13) % 15) - 7.0);
-            SWSheet(NSMakeRect(x, 240, 220, 280), SWRGB(0xE9ECE8, 1), 6);
-            [NSGraphicsContext restoreGraphicsState];
-        }
-        const NSRect top = NSMakeRect(x, 240, 220, 280);
-        SWSheet(top, SWRGB(SWPaper, fade), 14);
-        [SWRGB(accents[pile], fade) setFill];
-        NSRectFill(NSMakeRect(x, 240, 220, 12));
-        SWText(names[pile], x + 110, 274, 0.5, SWHeavy(30), SWRGB(SWInk, fade));
-        SWText(_fields[pile * 3 + 1], x + 110, 330, 0.5, SWHeavy(52), SWRGB(accents[pile], fade));
-        SWText(_fields[pile * 3], x + 110, 402, 0.5, SWMono(14), SWRGB(SWInk, 0.7 * fade));
-        SWText(count > 0 ? @"sort it →" : @"all clear", x + 110, 470, 0.5, SWHeavy(20), SWRGB(SWInk, fade));
-        SWTapeStrip(x + 110, 242, 90, pile == 1 ? 4 : -3);
-        if (count > 0) [self hit:top event:SW_EVENT_PILE argument:(uint32_t)pile];
-    }
-    const int marked = _fields[10].intValue;
-    if (marked > 0) {
-        [self button:[NSString stringWithFormat:@"REVIEW %@ MARKED", _fields[9]] rect:NSMakeRect(340, 580, 280, 56) color:SWYellow ink:SWInk event:SW_EVENT_REVIEW];
+        const NSRect box = [self pile:pile];
+        const BOOL some = _fields[pile * 3 + 2].intValue > 0;
+        SWPanel(box, 30);
+        NSColor *ink = some ? SWInk() : SWSoft();
+        NSImageSymbolConfiguration *look = [[NSImageSymbolConfiguration configurationWithPointSize:40 weight:NSFontWeightRegular]
+            configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:some ? SWBlue() : SWSoft()]];
+        NSImage *symbol = [[NSImage imageWithSystemSymbolName:symbols[pile] accessibilityDescription:nil] imageWithSymbolConfiguration:look];
+        [symbol drawInRect:NSMakeRect(box.origin.x + 26, box.origin.y + 28, symbol.size.width, symbol.size.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+        SWLine(names[pile], NSMakeRect(box.origin.x + 26, box.origin.y + 134, 210, 30), SWFont(21, NSFontWeightSemibold), ink, NSTextAlignmentLeft);
+        SWLine(some ? _fields[pile * 3 + 1] : @"All clear", NSMakeRect(box.origin.x + 26, box.origin.y + 164, 210, 52), SWFont(some ? 38 : 24, NSFontWeightBold), ink, NSTextAlignmentLeft);
+        SWLine(_fields[pile * 3], NSMakeRect(box.origin.x + 26, box.origin.y + 236, 210, 24), SWFont(16, NSFontWeightRegular), SWSoft(), NSTextAlignmentLeft);
     }
 }
 
 - (void)drawDeck {
-    SWText(_fields[0], 48, 62, 0, SWHeavy(40), SWRGB(SWPaper, 1));
-    SWText([_fields[1] stringByAppendingString:@" left"], 50, 112, 0, SWMono(14), SWRGB(SWPaper, 0.8));
-    [self button:@"← PILES" rect:NSMakeRect(48, 144, 110, 40) color:SWPaper ink:SWInk event:SW_EVENT_HOME];
-    if (_fields[4].intValue) [self button:@"UNDO ⌘Z" rect:NSMakeRect(48, 196, 110, 40) color:SWPaper ink:SWInk event:SW_EVENT_UNDO];
-    [self stickyNote:_fields[2] count:_fields[3]];
-    [self drawBasket:_fields[3].intValue];
-    [self drawTray];
+    [self middle:_fields[0] y:14 size:17 weight:NSFontWeightBold color:SWInk()];
+    [self middle:[_fields[1] stringByAppendingString:@" left"] y:36 size:14 weight:NSFontWeightRegular color:SWSoft()];
+    if ([self cards] > 0) {
+        [self middle:@"Use ← and →, or drag. Space looks closer." y:684 size:13 weight:NSFontWeightRegular color:SWSoft()];
+    } else {
+        [self middle:@"All sorted" y:286 size:48 weight:NSFontWeightBold color:SWInk()];
+    }
+}
 
-    const NSUInteger cards = (_fields.count - 6) / 4;
-    if (cards == 0) {
-        SWText(@"PILE CLEARED", 480, 290, 0.5, SWHeavy(64), SWRGB(SWPaper, 1));
-        [self button:_fields[3].intValue > 0 ? @"REVIEW & FINISH" : @"BACK TO PILES"
-                rect:NSMakeRect(360, 390, 240, 60) color:SWYellow ink:SWInk
-               event:_fields[3].intValue > 0 ? SW_EVENT_REVIEW : SW_EVENT_HOME];
-        return;
-    }
-    const CGFloat pull = MAX(MIN(1, fabs(_x) / 200), 0);
-    for (NSInteger i = (NSInteger)cards - 1; i >= 1; i--) {
-        [NSGraphicsContext saveGraphicsState];
-        const CGFloat depth = i - pull + _rise;
-        NSAffineTransform *shift = [NSAffineTransform transform];
-        [shift translateXBy:0 yBy:depth * 15];
-        [shift concat];
-        SWTurn(480, 356, depth * (i % 2 ? 4 : -4.5));
-        [self drawCard:i];
-        [NSGraphicsContext restoreGraphicsState];
-    }
-    [NSGraphicsContext saveGraphicsState];
-    NSAffineTransform *move = [NSAffineTransform transform];
-    [move translateXBy:_x yBy:_y + _rise * 15];
-    [move concat];
-    // Held low, a card swings the other way, like a real sheet.
-    if (!self.reduced) SWTurn(480, 356, _x / 18 * (_grabbedAt > 80 ? -1 : 1));
-    [self drawCard:0];
-    [self stamp:@"TRASH" color:SWRed x:570 degrees:14 strength:MIN(1, -_x / 140)];
-    [self stamp:@"KEEP" color:SWBlue x:390 degrees:-14 strength:MIN(1, _x / 140)];
-    [NSGraphicsContext restoreGraphicsState];
-    SWText(@"space: look closer", 480, 636, 0.5, SWMono(11), SWRGB(SWPaper, 0.6));
+- (NSRect)summaryPanel {
+    const NSUInteger rows = (_fields.count - 2) / 2;
+    return NSMakeRect(260, 200, 520, MAX(1, MIN(rows, 8u)) * 42 + (rows > 8 ? 34 : 0) + 12);
 }
 
 - (void)drawSummary {
-    SWText(@"LAST LOOK", 480, 56, 0.5, SWHeavy(58), SWRGB(SWPaper, 1));
     const NSUInteger rows = (_fields.count - 2) / 2;
-    const CGFloat shown = MIN(rows, 10) * 30 + (rows > 10 ? 26 : 0);
-    const CGFloat top = 140 + (10 * 30 + 26 - shown) / 3, foot = top + 50 + shown;
-    SWSheet(NSMakeRect(230, top, 500, foot + 54 - top), SWRGB(SWPaper, 1), 18);
-    SWTapeStrip(480, top + 2, 150, -2);
-    for (NSUInteger i = 0; i < MIN(rows, 10); i++) {
-        const CGFloat y = top + 30 + i * 30;
-        SWText(@"✕", 258, y, 0, SWHeavy(17), SWRGB(SWRed, 1));
-        SWLine(_fields[2 + i * 2], NSMakeRect(284, y + 2, 320, 22), SWMono(13), SWRGB(SWInk, 1), NSTextAlignmentLeft);
-        SWText(_fields[3 + i * 2], 704, y + 3, 1, SWMono(13), SWRGB(SWInk, 0.65));
+    [self middle:rows == 0 ? @"Nothing to trash" : [NSString stringWithFormat:@"%@ %@, %@", _fields[1], rows == 1 ? @"file" : @"files", _fields[0]] y:86 size:42 weight:NSFontWeightBold color:SWInk()];
+    [self middle:rows == 0 ? @"You have not marked any files." : @"Last look before they go to the Trash." y:148 size:17 weight:NSFontWeightRegular color:SWSoft()];
+    if (rows == 0) return;
+    const NSRect panel = [self summaryPanel];
+    SWPanel(panel, 22);
+    for (NSUInteger i = 0; i < MIN(rows, 8u); i++) {
+        const CGFloat y = panel.origin.y + 6 + i * 42;
+        SWLine(_fields[2 + i * 2], NSMakeRect(284, y + 11, 370, 22), SWFont(15, NSFontWeightMedium), SWInk(), NSTextAlignmentLeft);
+        SWLine(_fields[3 + i * 2], NSMakeRect(660, y + 11, 96, 22), SWFont(15, NSFontWeightRegular), SWSoft(), NSTextAlignmentRight);
+        if (i > 0) {
+            [SWRGB(0x3C286E, 0.12) setFill];
+            NSRectFillUsingOperation(NSMakeRect(284, y, 472, 1), NSCompositingOperationSourceOver);
+        }
     }
-    if (rows > 10) SWText([NSString stringWithFormat:@"… and %lu more", rows - 10], 480, top + 334, 0.5, SWMono(12), SWRGB(SWInk, 0.65));
-    [SWRGB(SWInk, 0.2) setFill];
-    NSRectFillUsingOperation(NSMakeRect(254, foot - 8, 452, 1), NSCompositingOperationSourceOver);
-    SWText([NSString stringWithFormat:@"%@ %@", _fields[1], [_fields[1] isEqual:@"1"] ? @"file" : @"files"], 258, foot + 8, 0, SWHeavy(22), SWRGB(SWInk, 1));
-    SWText(_fields[0], 704, foot + 8, 1, SWHeavy(22), SWRGB(SWInk, 1));
-    [self button:@"← KEEP SORTING" rect:NSMakeRect(230, foot + 80, 180, 58) color:SWPaper ink:SWInk event:SW_EVENT_HOME];
-    if (rows > 0) [self button:@"MOVE TO TRASH" rect:NSMakeRect(430, foot + 80, 300, 58) color:SWRed ink:SWPaper event:SW_EVENT_MOVE];
+    if (rows > 8) SWLine([NSString stringWithFormat:@"and %lu more", rows - 8], NSMakeRect(284, NSMaxY(panel) - 34, 472, 22), SWFont(15, NSFontWeightRegular), SWSoft(), NSTextAlignmentCenter);
 }
 
 - (void)drawResult {
-    const NSTimeInterval age = self.reduced ? 10 : CACurrentMediaTime() - _shownAt;
-    const uint32_t colors[] = {SWPaper, SWYellow, SWRed, SWBlue};
-    // Confetti of torn paper.
-    for (int i = 0; i < (_fields[5].intValue ? 90 : 0); i++) {
-        const CGFloat x = 40 + (i * 131) % 890, rest = 600 + (i * 29) % 80;
-        const CGFloat y = MIN(rest, -40 - (i * 53) % 420 + age * (330 + (i * 17) % 140));
-        [NSGraphicsContext saveGraphicsState];
-        SWTurn(x, y, (i * 67) % 180 + (y < rest ? age * 200 : 0));
-        [SWRGB(colors[i % 4], 0.95) setFill];
-        NSRectFill(NSMakeRect(x, y, 14, 9));
-        [NSGraphicsContext restoreGraphicsState];
-    }
-    SWText(_fields[0], 480, 96, 0.5, SWHeavy(190), SWRGB(SWYellow, 1));
-    SWText(_fields[1], 480, 336, 0.5, SWHeavy(46), SWRGB(SWPaper, 1));
-    SWText(_fields[2], 480, 402, 0.5, SWMono(14), SWRGB(SWPaper, 0.85));
-    SWText(_fields[3], 480, 428, 0.5, SWMono(13), SWRGB(SWYellow, 1));
-    if (_fields[4].intValue) [self button:@"PUT BACK" rect:NSMakeRect(270, 480, 190, 60) color:SWPaper ink:SWInk event:SW_EVENT_PUT_BACK];
-    [self button:@"BACK TO THE DESK" rect:NSMakeRect(_fields[4].intValue ? 480 : 360, 480, 240, 60) color:SWYellow ink:SWInk event:SW_EVENT_HOME];
+    [self middle:_fields[0] y:178 size:96 weight:NSFontWeightBold color:SWInk()];
+    [self middle:_fields[1] y:308 size:24 weight:NSFontWeightSemibold color:SWInk()];
+    [self middle:_fields[2] y:348 size:16 weight:NSFontWeightRegular color:SWSoft()];
+    [self middle:_fields[3] y:378 size:16 weight:NSFontWeightMedium color:SWRed()];
 }
 
 - (void)drawRect:(NSRect)dirty {
-    [_buttons removeAllObjects];
-    [self drawMat];
     switch (_screen) {
         case SWWelcome: [self drawWelcome]; break;
-        case SWScanning: SWText(@"RUMMAGING…", 480, 300, 0.5, SWHeavy(64), SWRGB(SWPaper, 1)); break;
+        case SWScanning: [self middle:@"Looking through your folders…" y:326 size:30 weight:NSFontWeightSemibold color:SWInk()]; break;
         case SWPiles: [self drawPiles]; break;
         case SWDeck: [self drawDeck]; break;
         case SWSummary: [self drawSummary]; break;
         case SWResult: [self drawResult]; break;
     }
-    if (_preview && _screen == SWDeck && _fields.count >= 10) {
-        [SWRGB(0x04231F, 0.88) setFill];
-        NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
-        [self drawPicture:_fields[7] in:NSMakeRect(60, 50, 840, 570)];
-        SWLine(_fields[6], NSMakeRect(80, 634, 800, 30), SWHeavy(22), SWRGB(SWPaper, 1), NSTextAlignmentCenter);
-        [_buttons removeAllObjects];
-    }
-    if (_notice) {
-        const NSRect banner = NSMakeRect(250, 40, 460, 48);
-        SWSheet(banner, SWRGB(SWRed, 1), 12);
-        SWText(_notice, 480, 50, 0.5, SWHeavy(21), SWRGB(SWPaper, 1));
-    }
 }
 
 @end
+
+// --- The glass itself: the desktop behind, blurred, under a wash of colour.
+
+@interface SWWash : NSView
+@end
+@implementation SWWash
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    [SWRGB(0xC3A6E6, 0.42) setFill];
+    NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
+    const struct { CGFloat x, y, reach; uint32_t color; } glows[] = {
+        {0.10, 0.10, 0.55, 0xFFD9A8}, {0.92, 0.06, 0.55, 0xF08AA0}, {0.08, 0.96, 0.60, 0x5C8BE6}, {0.94, 0.96, 0.58, 0x7ACBD6}};
+    const NSSize size = self.bounds.size;
+    for (int i = 0; i < 4; i++) {
+        NSGradient *glow = [[NSGradient alloc] initWithStartingColor:SWRGB(glows[i].color, 0.8) endingColor:SWRGB(glows[i].color, 0)];
+        const NSPoint middle = NSMakePoint(size.width * glows[i].x, size.height * glows[i].y);
+        [glow drawFromCenter:middle radius:0 toCenter:middle radius:size.width * glows[i].reach options:0];
+    }
+}
+@end
+
+NSView *SWGlassWindow(SWView *root) {
+    NSVisualEffectView *glass = [[NSVisualEffectView alloc] initWithFrame:root.frame];
+    glass.material = NSVisualEffectMaterialUnderWindowBackground;
+    glass.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    glass.state = NSVisualEffectStateActive;
+    SWWash *wash = [[SWWash alloc] initWithFrame:root.frame];
+    wash.wantsLayer = YES;
+    [glass addSubview:wash];
+    [glass addSubview:root];
+    return glass;
+}

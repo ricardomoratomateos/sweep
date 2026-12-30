@@ -3,7 +3,6 @@ namespace sweep.domain
 fn file(path: str, size: u64) -> Item {
     Item {
         entry: FileEntry { path: FilePath { text: path.clone() }, size: FileSize { bytes: size }, modified: 1, device: 1, inode: size, traits: FileTraits {} },
-        in_downloads: true,
     }
 }
 
@@ -81,4 +80,30 @@ test "kept files are remembered until they change" {
     assert again.remembers(item.entry)
     item.entry.modified = 2
     assert !again.remembers(item.entry)
+}
+
+test "marks survive a new look at the disk, except on the last copy" {
+    let before = copies()
+    before.decide(ItemId { index: 0 }, .Trash)?
+    let after = copies()
+    assert after.carry_marks(before) == 1
+    assert after.tally(.Marked).files == 1
+
+    let alone: Vec<Item> = [file("/d/a.pdf", 10)]
+    alone[0].group = 1
+    let last = Session.new(move alone)
+    assert last.carry_marks(before) == 0
+    assert last.tally(.Marked).files == 0
+}
+
+test "a folder is only listed once and there is a limit" {
+    let folders = SourceFolders.parse("/a\n/b\n/a\nrelative\n")
+    assert folders.paths.len() == 2
+    folders.add("/b")?
+    assert folders.paths.len() == 2
+    folders.remove(0)
+    assert folders.text() == "/b\n"
+    for name in ["/1", "/2", "/3", "/4", "/5"] { folders.add(name)? }
+    let refused = try { folders.add("/6")?; false } catch { TooManyFolders {} => true }
+    assert refused
 }

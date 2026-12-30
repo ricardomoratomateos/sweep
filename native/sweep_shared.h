@@ -10,3 +10,6 @@ typedef NS_ENUM(NSInteger, SWScreen) { SWWelcome, SWScanning, SWPiles, SWDeck, S
 - (void)show:(SWScreen)screen fields:(NSArray<NSString *> *)fields;
 - (void)refuse:(NSString *)message;
 @end
+
+// The window's content: blurred desktop, colour and, on top, `root`.
+NSView *SWGlassWindow(SWView *root);

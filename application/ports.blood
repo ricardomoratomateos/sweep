@@ -24,3 +24,9 @@ pub service KeptStore {
     fn load() -> str;
     fn save(text: str);
 }
+
+/// Port: the memory of the chosen folders. Empty until the user changes them.
+pub service FolderStore {
+    fn load() -> str;
+    fn save(text: str);
+}

@@ -35,7 +35,7 @@ priv layer Forgetful: KeptStore {
 
 test "a folder scanned twice does not make a file its own duplicate" {
     provide { TwoCopies } {
-        let session = scan(["/d"], "/d", sweep.domain.KeptLedger.parse(""))
+        let session = scan(["/d", "/d"], sweep.domain.KeptLedger.parse(""))
         assert session.items.len() == 2
     }
 }
@@ -43,7 +43,7 @@ test "a folder scanned twice does not make a file its own duplicate" {
 test "marked files go to the Trash and can be put back" {
     provide { TwoCopies, WorkingTrash, Forgetful } {
         let ledger = sweep.domain.KeptLedger.parse("")
-        let session = scan([], "/d", ledger)
+        let session = scan(["/d"], ledger)
         decide(mut session, mut ledger, sweep.domain.ItemId { index: 0 }, .Trash)?
         let report = trash_marked(mut session)
         assert report.moved.files == 1

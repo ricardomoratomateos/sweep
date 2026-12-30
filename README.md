@@ -2,11 +2,12 @@
 
 Tinder for your messy Mac. Files show up one at a time: swipe left to trash, right to keep, and finish with the space you freed.
 
-- Three piles: screenshots, downloads and byte-identical duplicates.
-- Drag the card, or use the arrow keys. ⌘Z undoes, space looks closer.
+- Three piles: screenshots, other files and byte-identical duplicates.
+- Choose which folders it looks at: Desktop and Downloads to start with, up to six.
+- Drag the card, or press ← and → as fast as you like: no press waits for an animation. ⌘Z undoes, space looks closer.
 - Swiping only marks. Nothing moves until you press **Move to Trash**, and **Put back** restores it.
 - Nothing is ever deleted, and the last copy of a duplicate cannot be marked.
-- Only plain files at the top of Desktop and Downloads (and your screenshot folder). Folders, apps, links, hidden files and iCloud placeholders are left alone.
+- Only plain files at the top of the folders you choose. Folders, apps, links, hidden files and iCloud placeholders are left alone.
 - No network code.
 
 ## Build

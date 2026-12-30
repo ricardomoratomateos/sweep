@@ -17,7 +17,7 @@ pub fn show_welcome(folders: Vec<str>, home: str) needs { MacSys } {
 
 pub fn show_piles(session: sweep.domain.Session) needs { MacSys } {
     let out = std.bytes.Bytes.new()
-    let piles: Vec<sweep.domain.Pile> = [.Screenshots, .Downloads, .Duplicates]
+    let piles: Vec<sweep.domain.Pile> = [.Screenshots, .Files, .Duplicates]
     for pile in piles {
         let tally = session.pile_tally(pile)
         let noun = if tally.files == 1 { "file" } else { "files" }
@@ -31,15 +31,17 @@ pub fn show_piles(session: sweep.domain.Session) needs { MacSys } {
     MacSys.show_piles(out.view_of())
 }
 
-/// `enter` brings the top card back from the side it left by.
+priv const CARDS_AHEAD: u64 = 8
+
+/// Sends a few cards ahead so that their pictures are ready when they come up. `enter` brings the top card back from the side it left by.
 pub fn show_deck(session: sweep.domain.Session, pile: sweep.domain.Pile, enter: i64) needs { MacSys } {
     let out = std.bytes.Bytes.new()
     let deck = session.deck(pile)
     let marked = session.tally(.Marked)
     let title = match pile {
-        .Screenshots => "SCREENSHOTS",
-        .Downloads => "DOWNLOADS",
-        .Duplicates => "DUPLICATES",
+        .Screenshots => "Screenshots",
+        .Files => "Files",
+        .Duplicates => "Duplicates",
     }
     field(mut out, title)
     field(mut out, "${deck.len()}")
@@ -48,7 +50,7 @@ pub fn show_deck(session: sweep.domain.Session, pile: sweep.domain.Pile, enter: 
     field(mut out, if session.can_undo() { "1" } else { "0" })
     field(mut out, "$enter")
     let now = std.num.max(MacSys.now_seconds(), 0).to_u64() * 1_000_000_000
-    for position in 0..std.num.min(deck.len(), 3) {
+    for position in 0..std.num.min(deck.len(), CARDS_AHEAD) {
         let id = deck[position]
         let path = session.items[id.index].entry.path.text.clone()
         field(mut out, session.items[id.index].entry.path.name())
@@ -100,7 +102,7 @@ pub fn show_moved(report: sweep.application.TrashReport) needs { MacSys } {
     let moved = report.moved.files > 0
     result(
         report.moved.size.label(),
-        if moved { "moved to the Trash" } else { "nothing was moved" },
+        if moved { "Moved to the Trash" } else { "Nothing was moved" },
         if moved { "The space comes back when you empty the Trash." } else { "Your files are where they were." },
         warning,
         moved,

@@ -90,27 +90,45 @@ pub layer sweep.application.Trash.Mac: sweep.application.Trash needs { MacSys } 
     }
 }
 
+// No file yet is the normal first launch.
+priv fn read_note(folder: str, name: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        if !std.sys.Fs.exists("$folder/$name")? { return "" }
+        std.sys.Fs.read_text("$folder/$name")?
+    } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("sweep: cannot read $path: $kind"); "" }
+        std.Malformed { at } => { std.sys.Stdio.eprintln("sweep: $name is damaged at byte $at"); "" }
+    }
+}
+
+priv fn write_note(folder: str, name: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text("$folder/$name", text)?
+    } catch {
+        std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("sweep: cannot write $path: $kind"),
+    }
+}
+
 /// `KeptStore` as one small file.
 pub layer sweep.application.KeptStore.File(move folder: str): sweep.application.KeptStore needs { std.sys.Fs, std.sys.Stdio } {
-    fn load() -> str {
-        // No file yet is the normal first launch.
-        try {
-            if !std.sys.Fs.exists("$folder/kept")? { return "" }
-            std.sys.Fs.read_text("$folder/kept")?
-        } catch {
-            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("sweep: cannot read $path: $kind"); "" }
-            std.Malformed { at } => { std.sys.Stdio.eprintln("sweep: the memory of kept files is damaged at byte $at"); "" }
-        }
-    }
+    fn load() -> str { read_note(folder, "kept") }
 
-    fn save(text: str) {
-        try {
-            std.sys.Fs.make_dir_all(folder)?
-            std.sys.write_text("$folder/kept", text)?
-        } catch {
-            std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("sweep: cannot write $path: $kind"),
-        }
-    }
+    fn save(text: str) { write_note(folder, "kept", text) }
+}
+
+/// `FolderStore` as one small file.
+pub layer sweep.application.FolderStore.File(move folder: str): sweep.application.FolderStore needs { std.sys.Fs, std.sys.Stdio } {
+    fn load() -> str { read_note(folder, "folders") }
+
+    fn save(text: str) { write_note(folder, "folders", text) }
+}
+
+/// The folder picked in the open panel; empty when it was cancelled.
+pub fn choose_folder() -> str needs { MacSys } {
+    let buffer: Vec<u8> = Vec.filled(4096, 0)
+    let length = MacSys.choose_folder(mut buffer)
+    text_of(buffer, length)
 }
 
 pub fn custom_screenshot_folder() -> str needs { MacSys } {

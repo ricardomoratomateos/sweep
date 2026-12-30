@@ -1,12 +1,6 @@
 namespace sweep
 
-struct Folders {
-    screenshots: Vec<str>
-    downloads: str
-    state: str
-}
-
-/// `sweep` looks at the Desktop and Downloads. `sweep --root DIR` looks only at DIR/Desktop and
+/// `sweep` starts with the Desktop and Downloads. `sweep --root DIR` starts with DIR/Desktop and
 /// DIR/Downloads and keeps its memory inside DIR, for trying it out on made-up files.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     let args = std.os.args()
@@ -25,33 +19,27 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     }
     provide { sweep.infrastructure.MacSys } {
         sweep.infrastructure.MacSys.app_init(if root.len() > 0 { 1 } else { 0 })
-        let folders = folders_of(root, home)
-        let state = folders.state.clone()
-        provide { sweep.application.Disk.Mac, sweep.application.Trash.Mac, sweep.application.KeptStore.File(move state) } {
-            run(folders, home)
+        let state = if root.len() > 0 { "$root/.sweep-state" } else { "$home/Library/Application Support/Sweep" }
+        let folder_state = state.clone()
+        provide { sweep.application.Disk.Mac, sweep.application.Trash.Mac, sweep.application.KeptStore.File(move state), sweep.application.FolderStore.File(move folder_state) } {
+            let folders = sweep.domain.SourceFolders.parse(sweep.application.FolderStore.load())
+            if folders.paths.len() == 0 { folders = first_folders(root, home) }
+            run(mut folders, home)
         }
     }
     0
 }
 
-fn folders_of(root: str, home: str) -> Folders needs { sweep.infrastructure.MacSys } {
-    if root.len() > 0 {
-        return Folders { screenshots: ["$root/Desktop"], downloads: "$root/Downloads", state: "$root/.sweep-state" }
-    }
-    let screenshots: Vec<str> = ["$home/Desktop"]
-    let custom = sweep.infrastructure.custom_screenshot_folder()
-    if custom.len() > 0 && custom != "$home/Desktop" && custom != "$home/Downloads" { screenshots.push(move custom) }
-    Folders { screenshots, downloads: "$home/Downloads", state: "$home/Library/Application Support/Sweep" }
+fn first_folders(root: str, home: str) -> sweep.domain.SourceFolders needs { sweep.infrastructure.MacSys } {
+    if root.len() > 0 { return sweep.domain.SourceFolders.parse("$root/Desktop\n$root/Downloads") }
+    sweep.domain.SourceFolders.parse("$home/Desktop\n$home/Downloads\n${sweep.infrastructure.custom_screenshot_folder()}")
 }
 
 @derive(Copy, Eq)
 enum Screen { Welcome, Piles, Deck, Summary, Result }
 
-fn run(folders: Folders, home: str) needs { sweep.infrastructure.MacSys, sweep.application.Disk, sweep.application.Trash, sweep.application.KeptStore } {
-    let listed: Vec<str> = []
-    for folder in folders.screenshots { listed.push(folder.clone()) }
-    listed.push(folders.downloads.clone())
-    sweep.infrastructure.show_welcome(listed, home)
+fn run(mut folders: sweep.domain.SourceFolders, home: str) needs { sweep.infrastructure.MacSys, sweep.application.Disk, sweep.application.Trash, sweep.application.KeptStore, sweep.application.FolderStore } {
+    sweep.infrastructure.show_welcome(folders.paths, home)
 
     let ledger = sweep.domain.KeptLedger.parse(sweep.application.KeptStore.load())
     let session = sweep.domain.Session.new([])
@@ -62,14 +50,31 @@ fn run(folders: Folders, home: str) needs { sweep.infrastructure.MacSys, sweep.a
     while true {
         let event = sweep.infrastructure.MacSys.next_event()
         if event == sweep.infrastructure.SW_EVENT_QUIT { break }
-        if event == sweep.infrastructure.SW_EVENT_LOOK && screen == .Welcome {
+        if event == sweep.infrastructure.SW_EVENT_LOOK && screen == .Welcome && folders.paths.len() > 0 {
             sweep.infrastructure.MacSys.show_scanning()
-            session = sweep.application.scan(folders.screenshots, folders.downloads, ledger)
+            let fresh = sweep.application.scan(folders.paths, ledger)
+            let _ = fresh.carry_marks(session)
+            session = move fresh
             screen = .Piles
             sweep.infrastructure.show_piles(session)
+        } else if event == sweep.infrastructure.SW_EVENT_FOLDERS && screen == .Piles {
+            screen = .Welcome
+            sweep.infrastructure.show_welcome(folders.paths, home)
+        } else if event == sweep.infrastructure.SW_EVENT_ADD_FOLDER && screen == .Welcome {
+            try {
+                folders.add(sweep.infrastructure.choose_folder())?
+                sweep.application.FolderStore.save(folders.text())
+                sweep.infrastructure.show_welcome(folders.paths, home)
+            } catch {
+                sweep.domain.TooManyFolders {} => sweep.infrastructure.refuse("${sweep.domain.MOST_FOLDERS} folders is the most Sweep looks at."),
+            }
+        } else if event == sweep.infrastructure.SW_EVENT_REMOVE_FOLDER && screen == .Welcome {
+            folders.remove(sweep.infrastructure.MacSys.event_argument().to_u64())
+            sweep.application.FolderStore.save(folders.text())
+            sweep.infrastructure.show_welcome(folders.paths, home)
         } else if event == sweep.infrastructure.SW_EVENT_PILE && screen == .Piles {
             let argument = sweep.infrastructure.MacSys.event_argument()
-            pile = if argument == 0 { .Screenshots } else if argument == 1 { .Downloads } else { .Duplicates }
+            pile = if argument == 0 { .Screenshots } else if argument == 1 { .Files } else { .Duplicates }
             screen = .Deck
             sweep.infrastructure.show_deck(session, pile, 0)
         } else if (event == sweep.infrastructure.SW_EVENT_KEEP || event == sweep.infrastructure.SW_EVENT_TRASH) && screen == .Deck {
@@ -85,7 +90,7 @@ fn run(folders: Folders, home: str) needs { sweep.infrastructure.MacSys, sweep.a
         } else if event == sweep.infrastructure.SW_EVENT_UNDO && screen != .Welcome && screen != .Result {
             if sweep.application.undo(mut session, mut ledger) is .Some(step) {
                 if !session.belongs(step.item, pile) || screen != .Deck {
-                    pile = if session.belongs(step.item, .Screenshots) { .Screenshots } else if session.belongs(step.item, .Downloads) { .Downloads } else { .Duplicates }
+                    pile = if session.belongs(step.item, .Screenshots) { .Screenshots } else if session.belongs(step.item, .Files) { .Files } else { .Duplicates }
                 }
                 screen = .Deck
                 sweep.infrastructure.show_deck(session, pile, if step.decision == .Keep { 1 } else { -1 })

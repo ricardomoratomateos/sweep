@@ -1,0 +1,49 @@
+namespace sweep.domain
+
+pub const MOST_FOLDERS: u64 = 6
+
+@derive(Copy, Eq, Show)
+pub struct TooManyFolders {}
+
+/// The folders Sweep looks at, in the order they were chosen, each one once.
+pub struct SourceFolders { pub paths: Vec<str> }
+
+/// One path per line. Anything that is not an absolute path is ignored.
+pub fn SourceFolders.parse(text: str) -> SourceFolders {
+    let folders = SourceFolders { paths: [] }
+    for line in text.split("\n") {
+        if line.starts_with("/") && folders.paths.len() < MOST_FOLDERS && !folders.has(line) { folders.paths.push(line.clone()) }
+    }
+    folders
+}
+
+pub fn SourceFolders.has(folders: SourceFolders, path: str) -> bool {
+    for known in folders.paths {
+        if known == path { return true }
+    }
+    false
+}
+
+/// Adding a folder twice changes nothing.
+pub fn SourceFolders.add(mut folders: SourceFolders, path: str) fails { TooManyFolders } {
+    if !path.starts_with("/") || folders.has(path) { return }
+    if folders.paths.len() >= MOST_FOLDERS { fail TooManyFolders {} }
+    folders.paths.push(path.clone())
+}
+
+pub fn SourceFolders.remove(mut folders: SourceFolders, position: u64) {
+    let left: Vec<str> = []
+    for index in 0..folders.paths.len() {
+        if index != position { left.push(folders.paths[index].clone()) }
+    }
+    folders.paths = move left
+}
+
+pub fn SourceFolders.text(folders: SourceFolders) -> str {
+    let text = ""
+    for path in folders.paths {
+        text.push(path)
+        text.push("\n")
+    }
+    text
+}

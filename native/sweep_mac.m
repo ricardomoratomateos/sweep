@@ -2,6 +2,7 @@
 #import "sweep_shared.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <QuartzCore/QuartzCore.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
@@ -125,6 +126,25 @@ size_t sw_screenshot_folder(uint8_t *out, size_t out_len) {
     }
 }
 
+static NSString *SWPicked;
+
+size_t sw_choose_folder(uint8_t *out, size_t out_len) {
+    @autoreleasepool {
+        NSString *path = SWPicked; // Only the test script sets it.
+        SWPicked = nil;
+        if (!path) {
+            NSOpenPanel *panel = [NSOpenPanel openPanel];
+            panel.canChooseFiles = NO;
+            panel.canChooseDirectories = YES;
+            panel.prompt = @"Add";
+            panel.message = @"Choose a folder to sort. Sweep looks at its files, not at the folders inside.";
+            if ([panel runModal] != NSModalResponseOK) return 0;
+            path = panel.URL.path;
+        }
+        return SWCopy([path dataUsingEncoding:NSUTF8StringEncoding], out, out_len);
+    }
+}
+
 int64_t sw_now_seconds(void) { return (int64_t)time(NULL); }
 
 // --- Window and events
@@ -165,6 +185,8 @@ static SWDelegate *SWTarget;
 // --- The test driver: feeds events to our own window, never to the system.
 
 static NSMutableArray<NSString *> *SWScript;
+static double SWBurst;
+static int SWExpected;
 
 static void SWMouse(NSEventType type, double x, double y) {
     // Script coordinates start at the top left, like the view's.
@@ -177,7 +199,11 @@ static void SWMouse(NSEventType type, double x, double y) {
                                      eventNumber:0
                                       clickCount:1
                                         pressure:1];
-    if (type == NSEventTypeLeftMouseDown) [SWRoot mouseDown:event];
+    if (type == NSEventTypeLeftMouseDown) {
+        NSView *hit = [SWRoot hitTest:[SWRoot.superview convertPoint:event.locationInWindow fromView:nil]];
+        if ([hit isKindOfClass:NSButton.class]) [(NSButton *)hit performClick:nil];
+        else [SWRoot mouseDown:event];
+    }
     else if (type == NSEventTypeLeftMouseDragged) [SWRoot mouseDragged:event];
     else [SWRoot mouseUp:event];
 }
@@ -210,9 +236,24 @@ static void SWStep(void) {
                                            keyCode:[codes[words[1]] unsignedShortValue]];
         if (![NSApp.mainMenu performKeyEquivalent:event]) [SWRoot keyDown:event];
     } else if ([verb isEqual:@"shot"]) {
-        NSBitmapImageRep *picture = [SWRoot bitmapImageRepForCachingDisplayInRect:SWRoot.bounds];
-        [SWRoot cacheDisplayInRect:SWRoot.bounds toBitmapImageRep:picture];
+        // Glass only exists once the window server has drawn it, so the picture comes from there.
+        CGImageRef (*capture)(CGRect, uint32_t, uint32_t, uint32_t) = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+        CGImageRef image = capture ? capture(CGRectNull, 1 << 3, (uint32_t)SWWindow.windowNumber, 1) : NULL;
+        NSBitmapImageRep *picture = image ? [[NSBitmapImageRep alloc] initWithCGImage:image] : nil;
+        if (image) CGImageRelease(image);
         [[picture representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:words[1] atomically:YES];
+    } else if ([verb isEqual:@"pick"]) {
+        SWPicked = words[1];
+        SWEmit(SW_EVENT_ADD_FOLDER, 0);
+    } else if ([verb isEqual:@"burst"]) {
+        // Presses as fast as they can be delivered, to show that none waits for a card to leave.
+        const int presses = words[1].intValue;
+        for (int i = 0; i < presses; i++) {
+            [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:SWWindow.windowNumber
+                                               context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:i % 2 ? 124 : 123] atStart:NO];
+        }
+        SWBurst = CACurrentMediaTime();
+        SWExpected = presses;
     } else if ([verb isEqual:@"quit"]) {
         SWEmit(SW_EVENT_QUIT, 0);
     }
@@ -240,7 +281,7 @@ void sw_app_init(int32_t testing) {
         NSApp.mainMenu = bar;
         [NSApp finishLaunching];
 
-        const NSRect frame = NSMakeRect(0, 0, 960, 700);
+        const NSRect frame = NSMakeRect(0, 0, 1040, 720);
         SWWindow = [[NSWindow alloc] initWithContentRect:frame
                                                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                          NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView
@@ -252,7 +293,10 @@ void sw_app_init(int32_t testing) {
         SWWindow.releasedWhenClosed = NO;
         SWWindow.delegate = SWTarget;
         SWRoot = [[SWView alloc] initWithFrame:frame];
-        SWWindow.contentView = SWRoot;
+        SWWindow.contentView = SWGlassWindow(SWRoot);
+        SWWindow.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        SWWindow.opaque = NO;
+        SWWindow.backgroundColor = NSColor.clearColor;
         [SWWindow makeFirstResponder:SWRoot];
         [SWWindow center];
 
@@ -308,7 +352,10 @@ void sw_show_scanning(void) {
 }
 
 void sw_show_piles(const uint8_t *text, size_t text_len) { [SWRoot show:SWPiles fields:SWFields(text, text_len)]; }
-void sw_show_deck(const uint8_t *text, size_t text_len) { [SWRoot show:SWDeck fields:SWFields(text, text_len)]; }
+void sw_show_deck(const uint8_t *text, size_t text_len) {
+    [SWRoot show:SWDeck fields:SWFields(text, text_len)];
+    if (SWExpected > 0 && --SWExpected == 0) fprintf(stderr, "burst done in %.1f ms\n", (CACurrentMediaTime() - SWBurst) * 1000);
+}
 void sw_show_summary(const uint8_t *text, size_t text_len) { [SWRoot show:SWSummary fields:SWFields(text, text_len)]; }
 void sw_show_result(const uint8_t *text, size_t text_len) { [SWRoot show:SWResult fields:SWFields(text, text_len)]; }
 void sw_refuse(const uint8_t *text, size_t text_len) { [SWRoot refuse:SWString(text, text_len)]; }
