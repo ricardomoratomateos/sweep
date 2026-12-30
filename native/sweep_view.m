@@ -453,7 +453,7 @@ static CATransform3D SWMoved(CGFloat x, CGFloat y) {
     } else {
         const CATransform3D away = SWMoved(leaving * 1000, _y);
         CALayer *layer = gone.layer;
-        layer.backgroundColor = SWRGB(0xFFFFFF, 0.97).CGColor;
+        layer.backgroundColor = SWRGB(0xFFFFFF, 1).CGColor;
         (leaving < 0 ? gone.trash : gone.keep).opacity = 1;
         [CATransaction setCompletionBlock:^{ [layer removeFromSuperlayer]; }];
         [self move:layer from:SWMoved(_x, _y) to:away in:SWLeave curve:kCAMediaTimingFunctionEaseIn];
@@ -497,7 +497,7 @@ static CATransform3D SWMoved(CGFloat x, CGFloat y) {
     // What comes next shows through only once the top card is out of the way.
     const CGFloat away = MIN(1, hypot(_x, _y) / 60);
     _next.layer.opacity = away;
-    _top.layer.backgroundColor = SWRGB(0xFFFFFF, 0.7 + 0.27 * away).CGColor;
+    _top.layer.backgroundColor = SWRGB(0xFFFFFF, 0.7 + 0.3 * away).CGColor;
     [CATransaction commit];
 }
 

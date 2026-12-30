@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds dist/Sweep.app. Set SIGN_IDENTITY to sign with a certificate instead of ad hoc.
+# Builds dist/Sweep.app and its disk image. Set SIGN_IDENTITY to sign with a certificate instead of ad hoc.
 set -eu
 identity=${SIGN_IDENTITY:--}
 cd "$(dirname "$0")/.."
@@ -25,3 +25,11 @@ iconutil -c icns "$work/Sweep.iconset" -o "$app/Contents/Resources/Sweep.icns"
 codesign --force --options runtime --sign "$identity" "$app"
 codesign --verify --strict "$app"
 echo "built $app"
+
+# The download: the app next to a link to Applications.
+mkdir "$work/disk"
+cp -R "$app" "$work/disk/"
+ln -s /Applications "$work/disk/Applications"
+rm -f dist/Sweep.dmg
+hdiutil create -quiet -volname Sweep -srcfolder "$work/disk" -fs APFS -format ULMO dist/Sweep.dmg
+echo "built dist/Sweep.dmg"
